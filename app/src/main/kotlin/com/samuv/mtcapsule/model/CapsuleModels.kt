@@ -1,0 +1,265 @@
+package com.samuv.mtcapsule.model
+
+import android.app.PendingIntent
+import android.graphics.Bitmap
+
+enum class CapsuleDisplayState {
+    COLLAPSED,
+    MINI,
+    EXPANDED,
+}
+
+enum class CapsuleMode(val label: String, val description: String) {
+    PART_OF_CAMERA(
+        label = "Part of camera",
+        description = "Wraps directly around the punch-hole camera cutout.",
+    ),
+    INDEPENDENT(
+        label = "Independent capsule",
+        description = "Floats just below the status bar so every gesture is unobstructed.",
+    ),
+}
+
+enum class CollapsedStyle(val label: String) {
+    NONE("Hidden"),
+    DOT("Subtle Dot"),
+    CAMERA_RING("Camera Ring"),
+}
+
+enum class BounceIntensity(val label: String, val dampingRatio: Float) {
+    NONE("None", 1.0f),
+    NORMAL("Normal", 0.78f),
+    HIGH("High", 0.62f),
+    MAX("Max", 0.48f),
+}
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"),
+    DAY("Day"),
+    NIGHT("Night"),
+    OLED("Black (OLED)"),
+}
+
+enum class CardKind(val title: String, val subtitle: String) {
+    CALL("Call", "Incoming or ongoing phone and messenger calls"),
+    MEDIA("Media Player", "Now playing music with artwork, seek bar & controls"),
+    TIMER("Timer & Stopwatch", "Active Clock timers and stopwatches"),
+    PROGRESS("Progress & Downloads", "Live progress bars from downloads and navigation"),
+    NOTIFICATION("Notifications", "App text notifications inside the capsule"),
+    CHARGING("Charging", "AC, USB, or wireless charging battery pill"),
+    FLASHLIGHT("Flashlight", "Quick indicator and toggle while torch is on"),
+    SLIDERS("Sliders", "Brightness, volume, sound mode & torch card"),
+    SHORTCUTS("Shortcuts", "Pinned app quick launcher card"),
+}
+
+enum class GestureType(val label: String) {
+    TAP("Single Tap"),
+    DOUBLE_TAP("Double Tap"),
+    LONG_PRESS("Long Press"),
+    SWIPE_LEFT("Swipe Left"),
+    SWIPE_RIGHT("Swipe Right"),
+}
+
+enum class GestureAction(val label: String) {
+    OPEN_ACTIVE_CARD("Expand / Collapse Card"),
+    SWITCH_NEXT_CARD("Switch Next Card"),
+    OPEN_SLIDERS("Open Quick Sliders"),
+    OPEN_SHORTCUTS("Open App Shortcuts"),
+    MEDIA_PLAY_PAUSE("Media Play / Pause"),
+    MEDIA_NEXT("Media Next Track"),
+    TOGGLE_FLASHLIGHT("Toggle Flashlight"),
+    SCROLL_TO_TOP("Scroll to Top"),
+    LOCK_SCREEN("Lock Screen"),
+    TAKE_SCREENSHOT("Take Screenshot"),
+    NONE("Do Nothing"),
+}
+
+enum class EventKind(val label: String, val description: String) {
+    CHARGING("Charging", "Charger connected or disconnected"),
+    LOW_BATTERY("Low Battery", "Battery drops to 15% or below"),
+    BLUETOOTH("Bluetooth", "Headphones or Bluetooth devices connect/disconnect"),
+    WIFI("Wi-Fi", "Wi-Fi network connects or disconnects"),
+    SOUND_MODE("Sound Mode", "Ring, Vibrate, or Silent mode changes"),
+    DND("Do Not Disturb", "Do Not Disturb turns on or off"),
+    FLASHLIGHT("Flashlight", "Flashlight turns on or off"),
+}
+
+data class CutoutMetrics(
+    val detected: Boolean = false,
+    val centerXFraction: Float = 0.5f,
+    val topPx: Int = 0,
+    val widthPx: Int = 116,
+    val heightPx: Int = 96,
+    val screenWidthPx: Int = 1080,
+)
+
+data class ServiceStatus(
+    val accessibilityEnabled: Boolean = false,
+    val notificationAccessEnabled: Boolean = false,
+    val writeSettingsGranted: Boolean = false,
+    val batteryOptimizationIgnored: Boolean = false,
+    val bluetoothPermissionGranted: Boolean = false,
+    val cameraPermissionGranted: Boolean = false,
+)
+
+data class CapsuleSettings(
+    val capsuleEnabled: Boolean = true,
+    val capsuleMode: CapsuleMode = CapsuleMode.PART_OF_CAMERA,
+    val collapsedStyle: CollapsedStyle = CollapsedStyle.CAMERA_RING,
+    val collapsedAlpha: Float = 0.75f,
+    val collapsedBorderDp: Float = 1.5f,
+    val autoDetectCutout: Boolean = true,
+    val offsetXDp: Float = 0f,
+    val offsetYDp: Float = 8f,
+    val miniWidthDp: Float = 190f,
+    val miniHeightDp: Float = 34f,
+    val expandedWidthDp: Float = 352f,
+    val cornerRadiusDp: Float = 28f,
+    val bounceIntensity: BounceIntensity = BounceIntensity.HIGH,
+    val animationSpeed: Float = 1.0f,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val useMonetColors: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val showSideBubbles: Boolean = true,
+    val notificationAutoHideSec: Int = 5,
+    val enabledDynamicCards: Set<CardKind> = setOf(
+        CardKind.CALL,
+        CardKind.MEDIA,
+        CardKind.TIMER,
+        CardKind.PROGRESS,
+        CardKind.NOTIFICATION,
+        CardKind.CHARGING,
+        CardKind.FLASHLIGHT,
+    ),
+    val cardPriorityOrder: List<CardKind> = listOf(
+        CardKind.CALL,
+        CardKind.TIMER,
+        CardKind.MEDIA,
+        CardKind.PROGRESS,
+        CardKind.NOTIFICATION,
+        CardKind.CHARGING,
+        CardKind.FLASHLIGHT,
+    ),
+    val enabledEvents: Set<EventKind> = EventKind.entries.toSet(),
+    val gestureBindings: Map<GestureType, GestureAction> = mapOf(
+        GestureType.TAP to GestureAction.OPEN_ACTIVE_CARD,
+        GestureType.DOUBLE_TAP to GestureAction.MEDIA_PLAY_PAUSE,
+        GestureType.LONG_PRESS to GestureAction.OPEN_SLIDERS,
+        GestureType.SWIPE_LEFT to GestureAction.SWITCH_NEXT_CARD,
+        GestureType.SWIPE_RIGHT to GestureAction.OPEN_SHORTCUTS,
+    ),
+    val shortcutPackages: List<String> = emptyList(),
+)
+
+sealed interface DynamicCard {
+    val id: String
+    val kind: CardKind
+
+    data class MediaCard(
+        override val id: String = "media",
+        val packageName: String,
+        val appName: String,
+        val title: String,
+        val artist: String,
+        val isPlaying: Boolean,
+        val positionMs: Long,
+        val durationMs: Long,
+        val albumArt: Bitmap? = null,
+        val accentArgb: Int? = null,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.MEDIA
+    }
+
+    data class NotificationCard(
+        override val id: String,
+        val packageName: String,
+        val appName: String,
+        val title: String,
+        val text: String,
+        val timestampMs: Long,
+        val contentIntent: PendingIntent? = null,
+        val isDemo: Boolean = false,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.NOTIFICATION
+    }
+
+    data class ChargingCard(
+        override val id: String = "charging",
+        val level: Int,
+        val isCharging: Boolean,
+        val chargeSource: String,
+        val temperatureC: Float,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.CHARGING
+    }
+
+    data class ProgressCard(
+        override val id: String,
+        val packageName: String,
+        val appName: String,
+        val title: String,
+        val subtitle: String,
+        val progress: Int,
+        val maxProgress: Int,
+        val indeterminate: Boolean,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.PROGRESS
+    }
+
+    data class TimerCard(
+        override val id: String,
+        val appName: String,
+        val label: String,
+        val remainingText: String,
+        val isPaused: Boolean,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.TIMER
+    }
+
+    data class CallCard(
+        override val id: String,
+        val callerName: String,
+        val statusText: String,
+        val isIncoming: Boolean,
+        val contentIntent: PendingIntent? = null,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.CALL
+    }
+
+    data class FlashlightCard(
+        override val id: String = "flashlight",
+        val isEnabled: Boolean,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.FLASHLIGHT
+    }
+
+    data class SlidersCard(
+        override val id: String = "sliders",
+        val brightnessPercent: Int,
+        val volumePercent: Int,
+        val ringerModeLabel: String,
+        val torchEnabled: Boolean,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.SLIDERS
+    }
+
+    data class ShortcutsCard(
+        override val id: String = "shortcuts",
+        val apps: List<ShortcutAppInfo>,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.SHORTCUTS
+    }
+}
+
+data class ShortcutAppInfo(
+    val packageName: String,
+    val label: String,
+)
+
+data class TransientEvent(
+    val id: Long = System.currentTimeMillis(),
+    val kind: EventKind,
+    val title: String,
+    val detail: String,
+    val accentArgb: Long,
+)

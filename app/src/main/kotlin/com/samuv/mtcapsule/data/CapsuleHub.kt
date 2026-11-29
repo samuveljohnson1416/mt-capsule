@@ -1,0 +1,549 @@
+package com.samuv.mtcapsule.data
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.TextUtils
+import androidx.core.content.ContextCompat
+import com.samuv.mtcapsule.model.CapsuleDisplayState
+import com.samuv.mtcapsule.model.CapsuleSettings
+import com.samuv.mtcapsule.model.CardKind
+import com.samuv.mtcapsule.model.CutoutMetrics
+import com.samuv.mtcapsule.model.DynamicCard
+import com.samuv.mtcapsule.model.EventKind
+import com.samuv.mtcapsule.model.GestureAction
+import com.samuv.mtcapsule.model.GestureType
+import com.samuv.mtcapsule.model.ServiceStatus
+import com.samuv.mtcapsule.model.ShortcutAppInfo
+import com.samuv.mtcapsule.model.TransientEvent
+import com.samuv.mtcapsule.service.CapsuleAccessibilityService
+import com.samuv.mtcapsule.service.CapsuleNotificationListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/**
+ * Central state coordinator bridging system monitors, notification/media listeners,
+ * the accessibility overlay, and the Material You configuration UI.
+ */
+object CapsuleHub {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var store: PreferencesStore? = null
+    private var appContext: Context? = null
+    private var eventJob: Job? = null
+    private var notifAutoHideJobs = mutableMapOf<String, Job>()
+
+    interface MediaControlDelegate {
+        fun playPause()
+        fun next()
+        fun previous()
+        fun seekTo(positionMs: Long)
+    }
+
+    interface AccessibilityActionDelegate {
+        fun lockScreen()
+        fun takeScreenshot()
+        fun scrollToTop()
+    }
+
+    var mediaDelegate: MediaControlDelegate? = null
+    var accessibilityDelegate: AccessibilityActionDelegate? = null
+
+    private val _settings = MutableStateFlow(CapsuleSettings())
+    val settings: StateFlow<CapsuleSettings> = _settings.asStateFlow()
+
+    private val _serviceStatus = MutableStateFlow(ServiceStatus())
+    val serviceStatus: StateFlow<ServiceStatus> = _serviceStatus.asStateFlow()
+
+    private val _cutoutMetrics = MutableStateFlow(CutoutMetrics())
+    val cutoutMetrics: StateFlow<CutoutMetrics> = _cutoutMetrics.asStateFlow()
+
+    private val _rawCards = MutableStateFlow<Map<String, DynamicCard>>(emptyMap())
+    private val _pinnedOverlayCard = MutableStateFlow<DynamicCard?>(null)
+    private val _selectedCardIndex = MutableStateFlow(0)
+    private val _isExpanded = MutableStateFlow(false)
+    private val _transientEvent = MutableStateFlow<TransientEvent?>(null)
+    val transientEvent: StateFlow<TransientEvent?> = _transientEvent.asStateFlow()
+
+    private val _torchEnabled = MutableStateFlow(false)
+    val torchEnabled: StateFlow<Boolean> = _torchEnabled.asStateFlow()
+
+    private val _notificationListenerBound = MutableStateFlow(false)
+
+    val orderedCards: StateFlow<List<DynamicCard>> = combine(
+        _rawCards,
+        _settings,
+    ) { cards, cfg ->
+        val priority = cfg.cardPriorityOrder
+        cards.values
+            .filter { it.kind in cfg.enabledDynamicCards }
+            .sortedWith(
+                compareBy<DynamicCard> { card ->
+                    val idx = priority.indexOf(card.kind)
+                    if (idx >= 0) idx else Int.MAX_VALUE
+                }.thenBy { it.id },
+            )
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    val activeCard: StateFlow<DynamicCard?> = combine(
+        orderedCards,
+        _pinnedOverlayCard,
+        _selectedCardIndex,
+    ) { cards, pinned, idx ->
+        pinned ?: cards.getOrNull(idx.coerceIn(0, (cards.size - 1).coerceAtLeast(0)))
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    val displayState: StateFlow<CapsuleDisplayState> = combine(
+        _isExpanded,
+        activeCard,
+        _transientEvent,
+        _settings,
+    ) { expanded, card, event, cfg ->
+        when {
+            !cfg.capsuleEnabled -> CapsuleDisplayState.COLLAPSED
+            expanded && card != null -> CapsuleDisplayState.EXPANDED
+            event != null || card != null -> CapsuleDisplayState.MINI
+            else -> CapsuleDisplayState.COLLAPSED
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, CapsuleDisplayState.COLLAPSED)
+
+    fun init(context: Context) {
+        if (appContext != null) return
+        val ctx = context.applicationContext
+        appContext = ctx
+        val prefs = PreferencesStore(ctx)
+        store = prefs
+        val loaded = prefs.load()
+        _settings.value = if (loaded.shortcutPackages.isEmpty()) {
+            val defaults = discoverLauncherPackages(ctx, limit = 4).map { it.packageName }
+            loaded.copy(shortcutPackages = defaults).also { prefs.save(it) }
+        } else {
+            loaded
+        }
+        refreshServiceStatus(ctx)
+    }
+
+    fun updateSettings(transform: (CapsuleSettings) -> CapsuleSettings) {
+        val updated = transform(_settings.value)
+        _settings.value = updated
+        store?.save(updated)
+    }
+
+    fun setCutoutMetrics(metrics: CutoutMetrics) {
+        _cutoutMetrics.value = metrics
+    }
+
+    fun setNotificationListenerBound(bound: Boolean) {
+        _notificationListenerBound.value = bound
+        appContext?.let { refreshServiceStatus(it) }
+    }
+
+    fun refreshServiceStatus(context: Context? = appContext) {
+        context ?: return
+        val accessibilityEnabled = isAccessibilityServiceEnabled(context)
+        val notificationEnabled = _notificationListenerBound.value || isNotificationListenerEnabled(context)
+        val writeSettings = Settings.System.canWrite(context)
+        val pm = context.getSystemService(PowerManager::class.java)
+        val batteryIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        val btGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val camGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+
+        _serviceStatus.value = ServiceStatus(
+            accessibilityEnabled = accessibilityEnabled,
+            notificationAccessEnabled = notificationEnabled,
+            writeSettingsGranted = writeSettings,
+            batteryOptimizationIgnored = batteryIgnored,
+            bluetoothPermissionGranted = btGranted,
+            cameraPermissionGranted = camGranted,
+        )
+    }
+
+    fun upsertCard(card: DynamicCard) {
+        _rawCards.update { current ->
+            current + (card.id to card)
+        }
+        if (card is DynamicCard.NotificationCard) {
+            scheduleNotificationAutoHide(card.id)
+        }
+    }
+
+    fun removeCard(id: String) {
+        notifAutoHideJobs.remove(id)?.cancel()
+        _rawCards.update { current -> current - id }
+        val remaining = orderedCards.value
+        if (remaining.isEmpty() && _pinnedOverlayCard.value == null) {
+            _isExpanded.value = false
+            _selectedCardIndex.value = 0
+        } else if (_selectedCardIndex.value >= remaining.size) {
+            _selectedCardIndex.value = 0
+        }
+    }
+
+    fun removeCardsByPrefix(prefix: String) {
+        _rawCards.update { current ->
+            current.filterKeys { !it.startsWith(prefix) }
+        }
+    }
+
+    fun setTorchState(enabled: Boolean) {
+        val changed = _torchEnabled.value != enabled
+        _torchEnabled.value = enabled
+        if (enabled) {
+            upsertCard(DynamicCard.FlashlightCard(isEnabled = true))
+        } else {
+            removeCard("flashlight")
+        }
+        if (changed) {
+            emitEvent(
+                kind = EventKind.FLASHLIGHT,
+                title = if (enabled) "Flashlight On" else "Flashlight Off",
+                detail = if (enabled) "Torch active" else "Torch turned off",
+                accentArgb = if (enabled) 0xFFFFB74D else 0xFF90A4AE,
+            )
+        }
+    }
+
+    fun emitEvent(kind: EventKind, title: String, detail: String, accentArgb: Long, durationMs: Long = 2600L) {
+        val cfg = _settings.value
+        if (!cfg.capsuleEnabled || kind !in cfg.enabledEvents) return
+        val event = TransientEvent(
+            kind = kind,
+            title = title,
+            detail = detail,
+            accentArgb = accentArgb,
+        )
+        _transientEvent.value = event
+        eventJob?.cancel()
+        eventJob = scope.launch {
+            delay(durationMs)
+            if (_transientEvent.value?.id == event.id) {
+                _transientEvent.value = null
+            }
+        }
+    }
+
+    fun expand() {
+        if (activeCard.value == null) {
+            openSlidersCard()
+        } else {
+            _isExpanded.value = true
+        }
+    }
+
+    fun collapse() {
+        _isExpanded.value = false
+        _pinnedOverlayCard.value = null
+    }
+
+    fun toggleExpand() {
+        if (_isExpanded.value) {
+            collapse()
+        } else {
+            expand()
+        }
+    }
+
+    fun selectCardById(id: String) {
+        _pinnedOverlayCard.value = null
+        val index = orderedCards.value.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            _selectedCardIndex.value = index
+        }
+    }
+
+    fun switchNextCard() {
+        _pinnedOverlayCard.value = null
+        val cards = orderedCards.value
+        if (cards.size > 1) {
+            _selectedCardIndex.value = (_selectedCardIndex.value + 1) % cards.size
+        }
+    }
+
+    fun openSlidersCard() {
+        val ctx = appContext ?: return
+        _pinnedOverlayCard.value = buildSlidersSnapshot(ctx)
+        _isExpanded.value = true
+    }
+
+    fun refreshSlidersIfVisible() {
+        val ctx = appContext ?: return
+        if (_pinnedOverlayCard.value is DynamicCard.SlidersCard) {
+            _pinnedOverlayCard.value = buildSlidersSnapshot(ctx)
+        }
+    }
+
+    fun openShortcutsCard() {
+        val ctx = appContext ?: return
+        val installed = discoverLauncherPackages(ctx, limit = 100).associateBy { it.packageName }
+        val pinned = _settings.value.shortcutPackages.mapNotNull { pkg -> installed[pkg] }
+        val apps = if (pinned.isNotEmpty()) pinned else installed.values.take(4)
+        _pinnedOverlayCard.value = DynamicCard.ShortcutsCard(apps = apps)
+        _isExpanded.value = true
+    }
+
+    fun handleGesture(gesture: GestureType) {
+        val action = _settings.value.gestureBindings[gesture] ?: GestureAction.NONE
+        executeAction(action)
+    }
+
+    fun executeAction(action: GestureAction) {
+        when (action) {
+            GestureAction.OPEN_ACTIVE_CARD -> toggleExpand()
+            GestureAction.SWITCH_NEXT_CARD -> switchNextCard()
+            GestureAction.OPEN_SLIDERS -> openSlidersCard()
+            GestureAction.OPEN_SHORTCUTS -> openShortcutsCard()
+            GestureAction.MEDIA_PLAY_PAUSE -> mediaDelegate?.playPause()
+            GestureAction.MEDIA_NEXT -> mediaDelegate?.next()
+            GestureAction.TOGGLE_FLASHLIGHT -> toggleFlashlight()
+            GestureAction.SCROLL_TO_TOP -> accessibilityDelegate?.scrollToTop()
+            GestureAction.LOCK_SCREEN -> accessibilityDelegate?.lockScreen()
+            GestureAction.TAKE_SCREENSHOT -> accessibilityDelegate?.takeScreenshot()
+            GestureAction.NONE -> Unit
+        }
+    }
+
+    fun toggleFlashlight() {
+        val ctx = appContext ?: return
+        val camManager = ctx.getSystemService(CameraManager::class.java) ?: return
+        runCatching {
+            val backCameraId = camManager.cameraIdList.firstOrNull { id ->
+                val chars = camManager.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK
+            } ?: camManager.cameraIdList.firstOrNull { id ->
+                camManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (backCameraId != null) {
+                camManager.setTorchMode(backCameraId, !_torchEnabled.value)
+            }
+        }
+    }
+
+    fun setMediaVolumePercent(percent: Int) {
+        val ctx = appContext ?: return
+        val audio = ctx.getSystemService(AudioManager::class.java) ?: return
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val target = ((percent.coerceIn(0, 100) / 100f) * max).roundToInt()
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        refreshSlidersIfVisible()
+    }
+
+    fun cycleRingerMode() {
+        val ctx = appContext ?: return
+        val audio = ctx.getSystemService(AudioManager::class.java) ?: return
+        val next = when (audio.ringerMode) {
+            AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
+            AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
+            else -> AudioManager.RINGER_MODE_NORMAL
+        }
+        runCatching { audio.ringerMode = next }
+        refreshSlidersIfVisible()
+    }
+
+    fun setScreenBrightnessPercent(percent: Int) {
+        val ctx = appContext ?: return
+        if (!Settings.System.canWrite(ctx)) return
+        runCatching {
+            Settings.System.putInt(
+                ctx.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+            )
+            val value = ((percent.coerceIn(2, 100) / 100f) * 255f).roundToInt().coerceIn(5, 255)
+            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+        }
+        refreshSlidersIfVisible()
+    }
+
+    fun launchApp(packageName: String) {
+        val ctx = appContext ?: return
+        val launchIntent = ctx.packageManager.getLaunchIntentForPackage(packageName) ?: return
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { ctx.startActivity(launchIntent) }
+        collapse()
+    }
+
+    fun triggerDemoCard(kind: CardKind) {
+        when (kind) {
+            CardKind.MEDIA -> upsertCard(
+                DynamicCard.MediaCard(
+                    packageName = "com.example.music",
+                    appName = "Music",
+                    title = "Midnight Telemetry",
+                    artist = "Synthwave Collective",
+                    isPlaying = true,
+                    positionMs = 68_000L,
+                    durationMs = 214_000L,
+                    accentArgb = 0xFF7C4DFF.toInt(),
+                ),
+            )
+            CardKind.NOTIFICATION -> upsertCard(
+                DynamicCard.NotificationCard(
+                    id = "demo_notif",
+                    packageName = appContext?.packageName ?: "com.samuv.mtcapsule",
+                    appName = "Messages",
+                    title = "Alex",
+                    text = "Meet at 7 near the tech park?",
+                    timestampMs = System.currentTimeMillis(),
+                    isDemo = true,
+                ),
+            )
+            CardKind.CHARGING -> upsertCard(
+                DynamicCard.ChargingCard(
+                    level = 84,
+                    isCharging = true,
+                    chargeSource = "SuperDart AC",
+                    temperatureC = 32.4f,
+                ),
+            )
+            CardKind.PROGRESS -> upsertCard(
+                DynamicCard.ProgressCard(
+                    id = "demo_progress",
+                    packageName = appContext?.packageName ?: "com.samuv.mtcapsule",
+                    appName = "Downloads",
+                    title = "System Update 15.2",
+                    subtitle = "1.4 GB / 2.1 GB",
+                    progress = 67,
+                    maxProgress = 100,
+                    indeterminate = false,
+                ),
+            )
+            CardKind.TIMER -> upsertCard(
+                DynamicCard.TimerCard(
+                    id = "demo_timer",
+                    appName = "Clock",
+                    label = "Focus Sprint",
+                    remainingText = "12:45",
+                    isPaused = false,
+                ),
+            )
+            CardKind.CALL -> upsertCard(
+                DynamicCard.CallCard(
+                    id = "demo_call",
+                    callerName = "Sam",
+                    statusText = "Ongoing call • 02:14",
+                    isIncoming = false,
+                ),
+            )
+            CardKind.FLASHLIGHT -> setTorchState(!_torchEnabled.value)
+            CardKind.SLIDERS -> openSlidersCard()
+            CardKind.SHORTCUTS -> openShortcutsCard()
+        }
+    }
+
+    fun clearDemoCards() {
+        removeCard("demo_notif")
+        removeCard("demo_progress")
+        removeCard("demo_timer")
+        removeCard("demo_call")
+        if (_rawCards.value["media"]?.let { (it as? DynamicCard.MediaCard)?.packageName == "com.example.music" } == true) {
+            removeCard("media")
+        }
+        collapse()
+    }
+
+    fun discoverLauncherPackages(context: Context, limit: Int = 60): List<ShortcutAppInfo> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
+        return resolved
+            .asSequence()
+            .filter { it.activityInfo.packageName != context.packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .map { info ->
+                ShortcutAppInfo(
+                    packageName = info.activityInfo.packageName,
+                    label = info.loadLabel(pm).toString(),
+                )
+            }
+            .sortedBy { it.label.lowercase() }
+            .take(limit)
+            .toList()
+    }
+
+    private fun buildSlidersSnapshot(ctx: Context): DynamicCard.SlidersCard {
+        val audio = ctx.getSystemService(AudioManager::class.java)
+        val volMax = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+        val volCur = audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 8
+        val volPct = ((volCur.toFloat() / volMax.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        val ringerLabel = when (audio?.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> "Silent"
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+            else -> "Ring"
+        }
+        val rawBrightness = runCatching {
+            Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        }.getOrDefault(128)
+        val brightPct = ((rawBrightness / 255f) * 100f).roundToInt().coerceIn(1, 100)
+
+        return DynamicCard.SlidersCard(
+            brightnessPercent = brightPct,
+            volumePercent = volPct,
+            ringerModeLabel = ringerLabel,
+            torchEnabled = _torchEnabled.value,
+        )
+    }
+
+    private fun scheduleNotificationAutoHide(cardId: String) {
+        notifAutoHideJobs.remove(cardId)?.cancel()
+        val delaySec = _settings.value.notificationAutoHideSec
+        if (delaySec <= 0) return
+        notifAutoHideJobs[cardId] = scope.launch {
+            delay(delaySec * 1000L)
+            removeCard(cardId)
+        }
+    }
+
+    private fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        val expected = ComponentName(context, CapsuleAccessibilityService::class.java).flattenToString()
+        val enabledServices = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ) ?: return false
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabledServices)
+        while (splitter.hasNext()) {
+            if (splitter.next().equals(expected, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isNotificationListenerEnabled(context: Context): Boolean {
+        val expected = ComponentName(context, CapsuleNotificationListener::class.java).flattenToString()
+        val listeners = Settings.Secure.getString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+        ) ?: return false
+        return listeners.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+}

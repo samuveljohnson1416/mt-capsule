@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">MT Capsule</string>
+    <string name="accessibility_service_description">Renders the interactive Dynamic Island capsule around your front camera cutout and enables quick tap/swipe gestures.</string>
+    <string name="accessibility_service_summary">Draw Material Capsule above the status bar and respond to capsule gestures.</string>
+</resources>
