@@ -2,6 +2,7 @@ package com.samuv.mtcapsule.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.samuv.mtcapsule.model.BounceIntensity
 import com.samuv.mtcapsule.model.CapsuleMode
 import com.samuv.mtcapsule.model.CapsuleSettings
@@ -11,7 +12,8 @@ import com.samuv.mtcapsule.model.EventKind
 import com.samuv.mtcapsule.model.GestureAction
 import com.samuv.mtcapsule.model.GestureType
 import com.samuv.mtcapsule.model.ThemeMode
-import androidx.core.content.edit
+import org.json.JSONArray
+import org.json.JSONObject
 
 class PreferencesStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -19,46 +21,18 @@ class PreferencesStore(context: Context) {
 
     fun load(): CapsuleSettings {
         val default = CapsuleSettings()
-        val enabledCardsRaw = prefs.getString(KEY_ENABLED_CARDS, null)
-        val enabledCards = if (enabledCardsRaw != null) {
-            enabledCardsRaw.split(',')
-                .mapNotNull { runCatching { CardKind.valueOf(it) }.getOrNull() }
-                .toSet()
-        } else {
-            default.enabledDynamicCards
-        }
-
-        val priorityRaw = prefs.getString(KEY_PRIORITY_ORDER, null)
-        val priorityOrder = if (priorityRaw != null) {
-            val parsed = priorityRaw.split(',')
-                .mapNotNull { runCatching { CardKind.valueOf(it) }.getOrNull() }
-            val missing = default.cardPriorityOrder.filterNot { it in parsed }
-            parsed + missing
-        } else {
+        val enabledCards = decodeEnumSet(prefs.getString(KEY_ENABLED_CARDS, null), default.enabledDynamicCards)
+        val priorityParsed = decodeEnumList<CardKind>(prefs.getString(KEY_PRIORITY_ORDER, null))
+        val priorityOrder = if (priorityParsed.isEmpty()) {
             default.cardPriorityOrder
-        }
-
-        val eventsRaw = prefs.getString(KEY_ENABLED_EVENTS, null)
-        val enabledEvents = if (eventsRaw != null) {
-            eventsRaw.split(',')
-                .mapNotNull { runCatching { EventKind.valueOf(it) }.getOrNull() }
-                .toSet()
         } else {
-            default.enabledEvents
+            priorityParsed + default.cardPriorityOrder.filterNot { it in priorityParsed }
         }
-
+        val enabledEvents = decodeEnumSet(prefs.getString(KEY_ENABLED_EVENTS, null), default.enabledEvents)
         val gestures = GestureType.entries.associateWith { type ->
             val saved = prefs.getString("gesture_${type.name}", null)
-            saved?.let { runCatching { GestureAction.valueOf(it) }.getOrNull() }
-                ?: default.gestureBindings.getValue(type)
+            enumValueOrDefault(saved, default.gestureBindings.getValue(type))
         }
-
-        val shortcutsRaw = prefs.getString(KEY_SHORTCUT_PACKAGES, null)
-        val shortcuts = shortcutsRaw
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            ?: default.shortcutPackages
 
         return CapsuleSettings(
             capsuleEnabled = prefs.getBoolean(KEY_ENABLED, default.capsuleEnabled),
@@ -80,11 +54,20 @@ class PreferencesStore(context: Context) {
             hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, default.hapticsEnabled),
             showSideBubbles = prefs.getBoolean(KEY_SIDE_BUBBLES, default.showSideBubbles),
             notificationAutoHideSec = prefs.getInt(KEY_NOTIF_HIDE_SEC, default.notificationAutoHideSec),
+            hideInLandscape = prefs.getBoolean(KEY_HIDE_LANDSCAPE, default.hideInLandscape),
+            hideOnLockScreen = prefs.getBoolean(KEY_HIDE_LOCKSCREEN, default.hideOnLockScreen),
+            hideMessageContentOnLockScreen = prefs.getBoolean(KEY_HIDE_MSG_LOCK, default.hideMessageContentOnLockScreen),
+            rotateAlbumCover = prefs.getBoolean(KEY_ROTATE_COVER, default.rotateAlbumCover),
+            neonBorderEnabled = prefs.getBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
+            reducedMotionMode = prefs.getBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
+            keepPausedMediaMinutes = prefs.getInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
+            hiddenAppPackages = decodeStringSet(prefs.getString(KEY_HIDDEN_APPS, null)),
+            mutedNotificationPackages = decodeStringSet(prefs.getString(KEY_MUTED_NOTIFS, null)),
             enabledDynamicCards = enabledCards,
             cardPriorityOrder = priorityOrder,
             enabledEvents = enabledEvents,
             gestureBindings = gestures,
-            shortcutPackages = shortcuts,
+            shortcutPackages = decodeStringList(prefs.getString(KEY_SHORTCUT_PACKAGES, null)),
         )
     }
 
@@ -109,6 +92,15 @@ class PreferencesStore(context: Context) {
             putBoolean(KEY_HAPTICS, settings.hapticsEnabled)
             putBoolean(KEY_SIDE_BUBBLES, settings.showSideBubbles)
             putInt(KEY_NOTIF_HIDE_SEC, settings.notificationAutoHideSec)
+            putBoolean(KEY_HIDE_LANDSCAPE, settings.hideInLandscape)
+            putBoolean(KEY_HIDE_LOCKSCREEN, settings.hideOnLockScreen)
+            putBoolean(KEY_HIDE_MSG_LOCK, settings.hideMessageContentOnLockScreen)
+            putBoolean(KEY_ROTATE_COVER, settings.rotateAlbumCover)
+            putBoolean(KEY_NEON_BORDER, settings.neonBorderEnabled)
+            putBoolean(KEY_REDUCED_MOTION, settings.reducedMotionMode)
+            putInt(KEY_KEEP_PAUSED_MIN, settings.keepPausedMediaMinutes)
+            putString(KEY_HIDDEN_APPS, settings.hiddenAppPackages.joinToString(","))
+            putString(KEY_MUTED_NOTIFS, settings.mutedNotificationPackages.joinToString(","))
             putString(KEY_ENABLED_CARDS, settings.enabledDynamicCards.joinToString(",") { it.name })
             putString(KEY_PRIORITY_ORDER, settings.cardPriorityOrder.joinToString(",") { it.name })
             putString(KEY_ENABLED_EVENTS, settings.enabledEvents.joinToString(",") { it.name })
@@ -119,12 +111,120 @@ class PreferencesStore(context: Context) {
         }
     }
 
-    private inline fun <reified T : Enum<T>> enumValueOrDefault(raw: String?, default: T): T {
-        if (raw == null) return default
-        return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
-    }
+    companion object {
+        fun exportJson(settings: CapsuleSettings): String {
+            val root = JSONObject()
+            root.put("version", 2)
+            root.put(KEY_ENABLED, settings.capsuleEnabled)
+            root.put(KEY_MODE, settings.capsuleMode.name)
+            root.put(KEY_COLLAPSED_STYLE, settings.collapsedStyle.name)
+            root.put(KEY_COLLAPSED_ALPHA, settings.collapsedAlpha.toDouble())
+            root.put(KEY_COLLAPSED_BORDER, settings.collapsedBorderDp.toDouble())
+            root.put(KEY_AUTO_CUTOUT, settings.autoDetectCutout)
+            root.put(KEY_OFFSET_X, settings.offsetXDp.toDouble())
+            root.put(KEY_OFFSET_Y, settings.offsetYDp.toDouble())
+            root.put(KEY_MINI_WIDTH, settings.miniWidthDp.toDouble())
+            root.put(KEY_MINI_HEIGHT, settings.miniHeightDp.toDouble())
+            root.put(KEY_EXPANDED_WIDTH, settings.expandedWidthDp.toDouble())
+            root.put(KEY_CORNER_RADIUS, settings.cornerRadiusDp.toDouble())
+            root.put(KEY_BOUNCE, settings.bounceIntensity.name)
+            root.put(KEY_ANIM_SPEED, settings.animationSpeed.toDouble())
+            root.put(KEY_THEME_MODE, settings.themeMode.name)
+            root.put(KEY_MONET, settings.useMonetColors)
+            root.put(KEY_HAPTICS, settings.hapticsEnabled)
+            root.put(KEY_SIDE_BUBBLES, settings.showSideBubbles)
+            root.put(KEY_NOTIF_HIDE_SEC, settings.notificationAutoHideSec)
+            root.put(KEY_HIDE_LANDSCAPE, settings.hideInLandscape)
+            root.put(KEY_HIDE_LOCKSCREEN, settings.hideOnLockScreen)
+            root.put(KEY_HIDE_MSG_LOCK, settings.hideMessageContentOnLockScreen)
+            root.put(KEY_ROTATE_COVER, settings.rotateAlbumCover)
+            root.put(KEY_NEON_BORDER, settings.neonBorderEnabled)
+            root.put(KEY_REDUCED_MOTION, settings.reducedMotionMode)
+            root.put(KEY_KEEP_PAUSED_MIN, settings.keepPausedMediaMinutes)
+            root.put(KEY_HIDDEN_APPS, JSONArray(settings.hiddenAppPackages.toList()))
+            root.put(KEY_MUTED_NOTIFS, JSONArray(settings.mutedNotificationPackages.toList()))
+            root.put(KEY_ENABLED_CARDS, JSONArray(settings.enabledDynamicCards.map { it.name }))
+            root.put(KEY_PRIORITY_ORDER, JSONArray(settings.cardPriorityOrder.map { it.name }))
+            root.put(KEY_ENABLED_EVENTS, JSONArray(settings.enabledEvents.map { it.name }))
+            root.put(KEY_SHORTCUT_PACKAGES, JSONArray(settings.shortcutPackages))
+            val gesturesObj = JSONObject()
+            settings.gestureBindings.forEach { (type, action) -> gesturesObj.put(type.name, action.name) }
+            root.put("gestures", gesturesObj)
+            return root.toString(2)
+        }
 
-    private companion object {
+        fun importJson(jsonText: String): CapsuleSettings? = runCatching {
+            val default = CapsuleSettings()
+            val obj = JSONObject(jsonText)
+            val priorityList = jsonEnumList<CardKind>(obj.optJSONArray(KEY_PRIORITY_ORDER)).let { parsed ->
+                if (parsed.isEmpty()) default.cardPriorityOrder else parsed + default.cardPriorityOrder.filterNot { it in parsed }
+            }
+            val gesturesObj = obj.optJSONObject("gestures")
+            val gestures = GestureType.entries.associateWith { type ->
+                enumOrDefault(gesturesObj?.optString(type.name), default.gestureBindings.getValue(type))
+            }
+            CapsuleSettings(
+                capsuleEnabled = obj.optBoolean(KEY_ENABLED, default.capsuleEnabled),
+                capsuleMode = enumOrDefault(obj.optString(KEY_MODE), default.capsuleMode),
+                collapsedStyle = enumOrDefault(obj.optString(KEY_COLLAPSED_STYLE), default.collapsedStyle),
+                collapsedAlpha = obj.optDouble(KEY_COLLAPSED_ALPHA, default.collapsedAlpha.toDouble()).toFloat(),
+                collapsedBorderDp = obj.optDouble(KEY_COLLAPSED_BORDER, default.collapsedBorderDp.toDouble()).toFloat(),
+                autoDetectCutout = obj.optBoolean(KEY_AUTO_CUTOUT, default.autoDetectCutout),
+                offsetXDp = obj.optDouble(KEY_OFFSET_X, default.offsetXDp.toDouble()).toFloat(),
+                offsetYDp = obj.optDouble(KEY_OFFSET_Y, default.offsetYDp.toDouble()).toFloat(),
+                miniWidthDp = obj.optDouble(KEY_MINI_WIDTH, default.miniWidthDp.toDouble()).toFloat(),
+                miniHeightDp = obj.optDouble(KEY_MINI_HEIGHT, default.miniHeightDp.toDouble()).toFloat(),
+                expandedWidthDp = obj.optDouble(KEY_EXPANDED_WIDTH, default.expandedWidthDp.toDouble()).toFloat(),
+                cornerRadiusDp = obj.optDouble(KEY_CORNER_RADIUS, default.cornerRadiusDp.toDouble()).toFloat(),
+                bounceIntensity = enumOrDefault(obj.optString(KEY_BOUNCE), default.bounceIntensity),
+                animationSpeed = obj.optDouble(KEY_ANIM_SPEED, default.animationSpeed.toDouble()).toFloat(),
+                themeMode = enumOrDefault(obj.optString(KEY_THEME_MODE), default.themeMode),
+                useMonetColors = obj.optBoolean(KEY_MONET, default.useMonetColors),
+                hapticsEnabled = obj.optBoolean(KEY_HAPTICS, default.hapticsEnabled),
+                showSideBubbles = obj.optBoolean(KEY_SIDE_BUBBLES, default.showSideBubbles),
+                notificationAutoHideSec = obj.optInt(KEY_NOTIF_HIDE_SEC, default.notificationAutoHideSec),
+                hideInLandscape = obj.optBoolean(KEY_HIDE_LANDSCAPE, default.hideInLandscape),
+                hideOnLockScreen = obj.optBoolean(KEY_HIDE_LOCKSCREEN, default.hideOnLockScreen),
+                hideMessageContentOnLockScreen = obj.optBoolean(KEY_HIDE_MSG_LOCK, default.hideMessageContentOnLockScreen),
+                rotateAlbumCover = obj.optBoolean(KEY_ROTATE_COVER, default.rotateAlbumCover),
+                neonBorderEnabled = obj.optBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
+                reducedMotionMode = obj.optBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
+                keepPausedMediaMinutes = obj.optInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
+                hiddenAppPackages = jsonStringList(obj.optJSONArray(KEY_HIDDEN_APPS)).toSet(),
+                mutedNotificationPackages = jsonStringList(obj.optJSONArray(KEY_MUTED_NOTIFS)).toSet(),
+                enabledDynamicCards = jsonEnumList<CardKind>(obj.optJSONArray(KEY_ENABLED_CARDS)).toSet()
+                    .ifEmpty { default.enabledDynamicCards },
+                cardPriorityOrder = priorityList,
+                enabledEvents = jsonEnumList<EventKind>(obj.optJSONArray(KEY_ENABLED_EVENTS)).toSet()
+                    .ifEmpty { default.enabledEvents },
+                gestureBindings = gestures,
+                shortcutPackages = jsonStringList(obj.optJSONArray(KEY_SHORTCUT_PACKAGES)),
+            )
+        }.getOrNull()
+
+        private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {
+            if (raw.isNullOrBlank()) return default
+            return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
+        }
+
+        private inline fun <reified T : Enum<T>> jsonEnumList(array: JSONArray?): List<T> {
+            array ?: return emptyList()
+            return buildList {
+                for (i in 0 until array.length()) {
+                    runCatching { enumValueOf<T>(array.getString(i)) }.getOrNull()?.let(::add)
+                }
+            }
+        }
+
+        private fun jsonStringList(array: JSONArray?): List<String> {
+            array ?: return emptyList()
+            return buildList {
+                for (i in 0 until array.length()) {
+                    array.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+
         const val PREFS_NAME = "mt_capsule_settings"
         const val KEY_ENABLED = "capsule_enabled"
         const val KEY_MODE = "capsule_mode"
@@ -145,9 +245,40 @@ class PreferencesStore(context: Context) {
         const val KEY_HAPTICS = "haptics"
         const val KEY_SIDE_BUBBLES = "side_bubbles"
         const val KEY_NOTIF_HIDE_SEC = "notif_hide_sec"
+        const val KEY_HIDE_LANDSCAPE = "hide_landscape"
+        const val KEY_HIDE_LOCKSCREEN = "hide_lockscreen"
+        const val KEY_HIDE_MSG_LOCK = "hide_msg_lock"
+        const val KEY_ROTATE_COVER = "rotate_cover"
+        const val KEY_NEON_BORDER = "neon_border"
+        const val KEY_REDUCED_MOTION = "reduced_motion"
+        const val KEY_KEEP_PAUSED_MIN = "keep_paused_min"
+        const val KEY_HIDDEN_APPS = "hidden_apps"
+        const val KEY_MUTED_NOTIFS = "muted_notifs"
         const val KEY_ENABLED_CARDS = "enabled_cards"
         const val KEY_PRIORITY_ORDER = "priority_order"
         const val KEY_ENABLED_EVENTS = "enabled_events"
         const val KEY_SHORTCUT_PACKAGES = "shortcut_packages"
     }
+
+    private inline fun <reified T : Enum<T>> enumValueOrDefault(raw: String?, default: T): T {
+        if (raw.isNullOrBlank()) return default
+        return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
+    }
+
+    private inline fun <reified T : Enum<T>> decodeEnumSet(raw: String?, default: Set<T>): Set<T> {
+        if (raw == null) return default
+        return raw.split(',')
+            .mapNotNull { runCatching { enumValueOf<T>(it) }.getOrNull() }
+            .toSet()
+    }
+
+    private inline fun <reified T : Enum<T>> decodeEnumList(raw: String?): List<T> {
+        if (raw == null) return emptyList()
+        return raw.split(',').mapNotNull { runCatching { enumValueOf<T>(it) }.getOrNull() }
+    }
+
+    private fun decodeStringSet(raw: String?): Set<String> = decodeStringList(raw).toSet()
+
+    private fun decodeStringList(raw: String?): List<String> =
+        raw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 }

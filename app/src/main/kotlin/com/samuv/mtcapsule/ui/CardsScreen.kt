@@ -2,6 +2,8 @@ package com.samuv.mtcapsule.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -25,7 +27,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,11 +38,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.samuv.mtcapsule.data.CapsuleHub
 import com.samuv.mtcapsule.model.CapsuleSettings
-import com.samuv.mtcapsule.model.CardKind
 import com.samuv.mtcapsule.model.ShortcutAppInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private enum class AppPickerMode(val label: String, val hint: String) {
+    SHORTCUTS("Pinned Shortcuts", "Up to 4 quick-launch apps inside the Shortcuts card."),
+    MUTE_NOTIFS("Mute Notifications", "Notifications from checked apps will not pop into the capsule."),
+    HIDE_IN_APPS("Hide Capsule In App", "Capsule stays hidden while any checked app (games/camera) is open."),
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CardsScreen(
     innerPadding: PaddingValues,
@@ -46,9 +57,10 @@ fun CardsScreen(
     val context = LocalContext.current
     val installedApps by produceState(initialValue = emptyList<ShortcutAppInfo>(), context) {
         value = withContext(Dispatchers.IO) {
-            CapsuleHub.discoverLauncherPackages(context, limit = 40)
+            CapsuleHub.discoverLauncherPackages(context, limit = 60)
         }
     }
+    var pickerMode by rememberSaveable { mutableStateOf(AppPickerMode.SHORTCUTS) }
 
     LazyColumn(
         modifier = Modifier
@@ -172,7 +184,7 @@ fun CardsScreen(
                         )
                     }
                     Text("Notification auto-hide delay", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(3, 5, 10, 0).forEach { sec ->
                             FilterChip(
                                 selected = settings.notificationAutoHideSec == sec,
@@ -181,19 +193,41 @@ fun CardsScreen(
                             )
                         }
                     }
+                    Text("Keep paused media in capsule", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0, 5, 15).forEach { mins ->
+                            FilterChip(
+                                selected = settings.keepPausedMediaMinutes == mins,
+                                onClick = { CapsuleHub.updateSettings { it.copy(keepPausedMediaMinutes = mins) } },
+                                label = { Text(if (mins == 0) "Hide Now" else "${mins}m") },
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        item(key = "shortcuts_header", contentType = "header") {
-            Column(modifier = Modifier.padding(top = 6.dp)) {
+        item(key = "app_rules_header", contentType = "header") {
+            Column(
+                modifier = Modifier.padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = "Pinned Shortcut Apps (up to 4)",
+                    text = "Per-App Rules & Shortcuts",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppPickerMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = pickerMode == mode,
+                            onClick = { pickerMode = mode },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
                 Text(
-                    text = "Shown when opening the Shortcuts card (${settings.shortcutPackages.size}/4 selected).",
+                    text = pickerMode.hint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -202,10 +236,14 @@ fun CardsScreen(
 
         itemsIndexed(
             items = installedApps,
-            key = { _, app -> app.packageName },
+            key = { _, app -> "${pickerMode.name}_${app.packageName}" },
             contentType = { _, _ -> "shortcut_app" },
         ) { _, app ->
-            val selected = app.packageName in settings.shortcutPackages
+            val selected = when (pickerMode) {
+                AppPickerMode.SHORTCUTS -> app.packageName in settings.shortcutPackages
+                AppPickerMode.MUTE_NOTIFS -> app.packageName in settings.mutedNotificationPackages
+                AppPickerMode.HIDE_IN_APPS -> app.packageName in settings.hiddenAppPackages
+            }
             Card(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -229,12 +267,32 @@ fun CardsScreen(
                         checked = selected,
                         onCheckedChange = { checked ->
                             CapsuleHub.updateSettings { cfg ->
-                                val next = if (checked) {
-                                    (cfg.shortcutPackages + app.packageName).distinct().take(4)
-                                } else {
-                                    cfg.shortcutPackages - app.packageName
+                                when (pickerMode) {
+                                    AppPickerMode.SHORTCUTS -> {
+                                        val next = if (checked) {
+                                            (cfg.shortcutPackages + app.packageName).distinct().take(4)
+                                        } else {
+                                            cfg.shortcutPackages - app.packageName
+                                        }
+                                        cfg.copy(shortcutPackages = next)
+                                    }
+                                    AppPickerMode.MUTE_NOTIFS -> {
+                                        val next = if (checked) {
+                                            cfg.mutedNotificationPackages + app.packageName
+                                        } else {
+                                            cfg.mutedNotificationPackages - app.packageName
+                                        }
+                                        cfg.copy(mutedNotificationPackages = next)
+                                    }
+                                    AppPickerMode.HIDE_IN_APPS -> {
+                                        val next = if (checked) {
+                                            cfg.hiddenAppPackages + app.packageName
+                                        } else {
+                                            cfg.hiddenAppPackages - app.packageName
+                                        }
+                                        cfg.copy(hiddenAppPackages = next)
+                                    }
                                 }
-                                cfg.copy(shortcutPackages = next)
                             }
                         },
                     )

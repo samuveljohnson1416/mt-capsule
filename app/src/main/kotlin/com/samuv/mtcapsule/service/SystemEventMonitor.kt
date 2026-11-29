@@ -23,7 +23,7 @@ import com.samuv.mtcapsule.model.EventKind
 
 /**
  * Monitors charging, battery, Bluetooth ACL, Wi-Fi connectivity, sound/DND modes,
- * and camera torch state for live Dynamic Cards and transient Mini Capsule events.
+ * screen power/unlock state, and camera torch state.
  */
 class SystemEventMonitor(private val context: Context) {
 
@@ -73,6 +73,9 @@ class SystemEventMonitor(private val context: Context) {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> CapsuleHub.setScreenOn(true)
+                Intent.ACTION_SCREEN_OFF -> CapsuleHub.setScreenOn(false)
+                Intent.ACTION_USER_PRESENT -> CapsuleHub.refreshDeviceLockState(ctx)
                 Intent.ACTION_BATTERY_CHANGED -> handleBattery(intent)
                 Intent.ACTION_POWER_CONNECTED -> handlePowerEvent(connected = true)
                 Intent.ACTION_POWER_DISCONNECTED -> handlePowerEvent(connected = false)
@@ -88,6 +91,9 @@ class SystemEventMonitor(private val context: Context) {
         if (registered) return
         registered = true
         val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)

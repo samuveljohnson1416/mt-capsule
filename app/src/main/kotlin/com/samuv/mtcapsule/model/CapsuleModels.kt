@@ -1,6 +1,7 @@
 package com.samuv.mtcapsule.model
 
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.graphics.Bitmap
 
 enum class CapsuleDisplayState {
@@ -41,11 +42,12 @@ enum class ThemeMode(val label: String) {
 }
 
 enum class CardKind(val title: String, val subtitle: String) {
-    CALL("Call", "Incoming or ongoing phone and messenger calls"),
+    CALL("Call", "Incoming or ongoing phone and messenger calls with live timer"),
+    NAVIGATION("Navigation", "Turn-by-turn directions & ETA from Google Maps"),
     MEDIA("Media Player", "Now playing music with artwork, seek bar & controls"),
     TIMER("Timer & Stopwatch", "Active Clock timers and stopwatches"),
-    PROGRESS("Progress & Downloads", "Live progress bars from downloads and navigation"),
-    NOTIFICATION("Notifications", "App text notifications inside the capsule"),
+    PROGRESS("Progress & Downloads", "Live progress bars from downloads and updates"),
+    NOTIFICATION("Notifications", "App text notifications with inline quick reply"),
     CHARGING("Charging", "AC, USB, or wireless charging battery pill"),
     FLASHLIGHT("Flashlight", "Quick indicator and toggle while torch is on"),
     SLIDERS("Sliders", "Brightness, volume, sound mode & torch card"),
@@ -58,6 +60,7 @@ enum class GestureType(val label: String) {
     LONG_PRESS("Long Press"),
     SWIPE_LEFT("Swipe Left"),
     SWIPE_RIGHT("Swipe Right"),
+    SWIPE_DOWN("Swipe Down"),
 }
 
 enum class GestureAction(val label: String) {
@@ -68,7 +71,13 @@ enum class GestureAction(val label: String) {
     MEDIA_PLAY_PAUSE("Media Play / Pause"),
     MEDIA_NEXT("Media Next Track"),
     TOGGLE_FLASHLIGHT("Toggle Flashlight"),
+    TOGGLE_AUTO_ROTATE("Toggle Auto-Rotate"),
     SCROLL_TO_TOP("Scroll to Top"),
+    NAV_BACK("System Back"),
+    NAV_HOME("System Home"),
+    NAV_RECENTS("Recent Apps"),
+    OPEN_NOTIFICATIONS("Notification Shade"),
+    OPEN_QUICK_SETTINGS("Quick Settings"),
     LOCK_SCREEN("Lock Screen"),
     TAKE_SCREENSHOT("Take Screenshot"),
     NONE("Do Nothing"),
@@ -122,8 +131,18 @@ data class CapsuleSettings(
     val hapticsEnabled: Boolean = true,
     val showSideBubbles: Boolean = true,
     val notificationAutoHideSec: Int = 5,
+    val hideInLandscape: Boolean = true,
+    val hideOnLockScreen: Boolean = false,
+    val hideMessageContentOnLockScreen: Boolean = true,
+    val rotateAlbumCover: Boolean = true,
+    val neonBorderEnabled: Boolean = true,
+    val reducedMotionMode: Boolean = false,
+    val keepPausedMediaMinutes: Int = 5,
+    val hiddenAppPackages: Set<String> = emptySet(),
+    val mutedNotificationPackages: Set<String> = emptySet(),
     val enabledDynamicCards: Set<CardKind> = setOf(
         CardKind.CALL,
+        CardKind.NAVIGATION,
         CardKind.MEDIA,
         CardKind.TIMER,
         CardKind.PROGRESS,
@@ -133,6 +152,7 @@ data class CapsuleSettings(
     ),
     val cardPriorityOrder: List<CardKind> = listOf(
         CardKind.CALL,
+        CardKind.NAVIGATION,
         CardKind.TIMER,
         CardKind.MEDIA,
         CardKind.PROGRESS,
@@ -147,8 +167,16 @@ data class CapsuleSettings(
         GestureType.LONG_PRESS to GestureAction.OPEN_SLIDERS,
         GestureType.SWIPE_LEFT to GestureAction.SWITCH_NEXT_CARD,
         GestureType.SWIPE_RIGHT to GestureAction.OPEN_SHORTCUTS,
+        GestureType.SWIPE_DOWN to GestureAction.OPEN_NOTIFICATIONS,
     ),
     val shortcutPackages: List<String> = emptyList(),
+)
+
+data class InlineReplySpec(
+    val actionTitle: String,
+    val pendingIntent: PendingIntent,
+    val remoteInput: RemoteInput,
+    val choices: List<String>,
 )
 
 sealed interface DynamicCard {
@@ -178,9 +206,21 @@ sealed interface DynamicCard {
         val text: String,
         val timestampMs: Long,
         val contentIntent: PendingIntent? = null,
+        val inlineReply: InlineReplySpec? = null,
         val isDemo: Boolean = false,
     ) : DynamicCard {
         override val kind: CardKind = CardKind.NOTIFICATION
+    }
+
+    data class NavigationCard(
+        override val id: String,
+        val packageName: String,
+        val appName: String,
+        val instruction: String,
+        val etaOrDistance: String,
+        val contentIntent: PendingIntent? = null,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.NAVIGATION
     }
 
     data class ChargingCard(
@@ -221,6 +261,7 @@ sealed interface DynamicCard {
         val callerName: String,
         val statusText: String,
         val isIncoming: Boolean,
+        val startedAtElapsedMs: Long,
         val contentIntent: PendingIntent? = null,
     ) : DynamicCard {
         override val kind: CardKind = CardKind.CALL

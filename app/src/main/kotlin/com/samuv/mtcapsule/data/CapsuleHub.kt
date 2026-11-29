@@ -1,6 +1,8 @@
 package com.samuv.mtcapsule.data
 
 import android.Manifest
+import android.app.KeyguardManager
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -9,7 +11,9 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import androidx.core.content.ContextCompat
@@ -51,7 +55,7 @@ object CapsuleHub {
     private var store: PreferencesStore? = null
     private var appContext: Context? = null
     private var eventJob: Job? = null
-    private var notifAutoHideJobs = mutableMapOf<String, Job>()
+    private val notifAutoHideJobs = mutableMapOf<String, Job>()
 
     interface MediaControlDelegate {
         fun playPause()
@@ -64,6 +68,11 @@ object CapsuleHub {
         fun lockScreen()
         fun takeScreenshot()
         fun scrollToTop()
+        fun navigateBack()
+        fun navigateHome()
+        fun openRecents()
+        fun openNotifications()
+        fun openQuickSettings()
     }
 
     var mediaDelegate: MediaControlDelegate? = null
@@ -78,6 +87,20 @@ object CapsuleHub {
     private val _cutoutMetrics = MutableStateFlow(CutoutMetrics())
     val cutoutMetrics: StateFlow<CutoutMetrics> = _cutoutMetrics.asStateFlow()
 
+    private val _isScreenOn = MutableStateFlow(true)
+    val isScreenOn: StateFlow<Boolean> = _isScreenOn.asStateFlow()
+
+    private val _isDeviceLocked = MutableStateFlow(false)
+    val isDeviceLocked: StateFlow<Boolean> = _isDeviceLocked.asStateFlow()
+
+    private val _isLandscape = MutableStateFlow(false)
+    val isLandscape: StateFlow<Boolean> = _isLandscape.asStateFlow()
+
+    private val _foregroundPackage = MutableStateFlow<String?>(null)
+
+    private val _overlayInputFocused = MutableStateFlow(false)
+    val overlayInputFocused: StateFlow<Boolean> = _overlayInputFocused.asStateFlow()
+
     private val _rawCards = MutableStateFlow<Map<String, DynamicCard>>(emptyMap())
     private val _pinnedOverlayCard = MutableStateFlow<DynamicCard?>(null)
     private val _selectedCardIndex = MutableStateFlow(0)
@@ -89,6 +112,20 @@ object CapsuleHub {
     val torchEnabled: StateFlow<Boolean> = _torchEnabled.asStateFlow()
 
     private val _notificationListenerBound = MutableStateFlow(false)
+
+    val isOverlayHidden: StateFlow<Boolean> = combine(
+        _settings,
+        _isScreenOn,
+        _isDeviceLocked,
+        _isLandscape,
+        _foregroundPackage,
+    ) { cfg, screenOn, locked, landscape, fgPkg ->
+        !cfg.capsuleEnabled ||
+            !screenOn ||
+            (cfg.hideInLandscape && landscape) ||
+            (cfg.hideOnLockScreen && locked) ||
+            (fgPkg != null && fgPkg in cfg.hiddenAppPackages)
+    }.stateIn(scope, SharingStarted.Eagerly, false)
 
     val orderedCards: StateFlow<List<DynamicCard>> = combine(
         _rawCards,
@@ -117,10 +154,10 @@ object CapsuleHub {
         _isExpanded,
         activeCard,
         _transientEvent,
-        _settings,
-    ) { expanded, card, event, cfg ->
+        isOverlayHidden,
+    ) { expanded, card, event, hidden ->
         when {
-            !cfg.capsuleEnabled -> CapsuleDisplayState.COLLAPSED
+            hidden -> CapsuleDisplayState.COLLAPSED
             expanded && card != null -> CapsuleDisplayState.EXPANDED
             event != null || card != null -> CapsuleDisplayState.MINI
             else -> CapsuleDisplayState.COLLAPSED
@@ -140,6 +177,7 @@ object CapsuleHub {
         } else {
             loaded
         }
+        refreshDeviceEnvironment(ctx)
         refreshServiceStatus(ctx)
     }
 
@@ -149,13 +187,60 @@ object CapsuleHub {
         store?.save(updated)
     }
 
+    fun exportSettingsJson(): String = PreferencesStore.exportJson(_settings.value)
+
+    fun importSettingsJson(jsonText: String): Boolean {
+        val parsed = PreferencesStore.importJson(jsonText) ?: return false
+        _settings.value = parsed
+        store?.save(parsed)
+        return true
+    }
+
     fun setCutoutMetrics(metrics: CutoutMetrics) {
         _cutoutMetrics.value = metrics
+    }
+
+    fun setScreenOn(screenOn: Boolean) {
+        _isScreenOn.value = screenOn
+        if (!screenOn) {
+            collapse()
+        }
+        appContext?.let { refreshDeviceLockState(it) }
+    }
+
+    fun refreshDeviceLockState(context: Context? = appContext) {
+        context ?: return
+        val km = context.getSystemService(KeyguardManager::class.java)
+        _isDeviceLocked.value = km?.isKeyguardLocked == true
+    }
+
+    fun setLandscape(landscape: Boolean) {
+        _isLandscape.value = landscape
+        if (landscape && _settings.value.hideInLandscape) {
+            collapse()
+        }
+    }
+
+    fun setForegroundPackage(packageName: String?) {
+        _foregroundPackage.value = packageName
+        if (packageName != null && packageName in _settings.value.hiddenAppPackages) {
+            collapse()
+        }
+    }
+
+    fun setOverlayInputFocused(focused: Boolean) {
+        _overlayInputFocused.value = focused
     }
 
     fun setNotificationListenerBound(bound: Boolean) {
         _notificationListenerBound.value = bound
         appContext?.let { refreshServiceStatus(it) }
+    }
+
+    fun refreshDeviceEnvironment(context: Context) {
+        val pm = context.getSystemService(PowerManager::class.java)
+        _isScreenOn.value = pm?.isInteractive ?: true
+        refreshDeviceLockState(context)
     }
 
     fun refreshServiceStatus(context: Context? = appContext) {
@@ -185,9 +270,12 @@ object CapsuleHub {
     }
 
     fun upsertCard(card: DynamicCard) {
-        _rawCards.update { current ->
-            current + (card.id to card)
+        if (card is DynamicCard.NotificationCard &&
+            card.packageName in _settings.value.mutedNotificationPackages
+        ) {
+            return
         }
+        _rawCards.update { current -> current + (card.id to card) }
         if (card is DynamicCard.NotificationCard) {
             scheduleNotificationAutoHide(card.id)
         }
@@ -199,15 +287,10 @@ object CapsuleHub {
         val remaining = orderedCards.value
         if (remaining.isEmpty() && _pinnedOverlayCard.value == null) {
             _isExpanded.value = false
+            _overlayInputFocused.value = false
             _selectedCardIndex.value = 0
         } else if (_selectedCardIndex.value >= remaining.size) {
             _selectedCardIndex.value = 0
-        }
-    }
-
-    fun removeCardsByPrefix(prefix: String) {
-        _rawCards.update { current ->
-            current.filterKeys { !it.startsWith(prefix) }
         }
     }
 
@@ -231,7 +314,7 @@ object CapsuleHub {
 
     fun emitEvent(kind: EventKind, title: String, detail: String, accentArgb: Long, durationMs: Long = 2600L) {
         val cfg = _settings.value
-        if (!cfg.capsuleEnabled || kind !in cfg.enabledEvents) return
+        if (!cfg.capsuleEnabled || kind !in cfg.enabledEvents || isOverlayHidden.value) return
         val event = TransientEvent(
             kind = kind,
             title = title,
@@ -258,15 +341,12 @@ object CapsuleHub {
 
     fun collapse() {
         _isExpanded.value = false
+        _overlayInputFocused.value = false
         _pinnedOverlayCard.value = null
     }
 
     fun toggleExpand() {
-        if (_isExpanded.value) {
-            collapse()
-        } else {
-            expand()
-        }
+        if (_isExpanded.value) collapse() else expand()
     }
 
     fun selectCardById(id: String) {
@@ -321,11 +401,34 @@ object CapsuleHub {
             GestureAction.MEDIA_PLAY_PAUSE -> mediaDelegate?.playPause()
             GestureAction.MEDIA_NEXT -> mediaDelegate?.next()
             GestureAction.TOGGLE_FLASHLIGHT -> toggleFlashlight()
+            GestureAction.TOGGLE_AUTO_ROTATE -> toggleAutoRotate()
             GestureAction.SCROLL_TO_TOP -> accessibilityDelegate?.scrollToTop()
+            GestureAction.NAV_BACK -> accessibilityDelegate?.navigateBack()
+            GestureAction.NAV_HOME -> accessibilityDelegate?.navigateHome()
+            GestureAction.NAV_RECENTS -> accessibilityDelegate?.openRecents()
+            GestureAction.OPEN_NOTIFICATIONS -> accessibilityDelegate?.openNotifications()
+            GestureAction.OPEN_QUICK_SETTINGS -> accessibilityDelegate?.openQuickSettings()
             GestureAction.LOCK_SCREEN -> accessibilityDelegate?.lockScreen()
             GestureAction.TAKE_SCREENSHOT -> accessibilityDelegate?.takeScreenshot()
             GestureAction.NONE -> Unit
         }
+    }
+
+    fun sendInlineReply(card: DynamicCard.NotificationCard, replyText: String): Boolean {
+        val spec = card.inlineReply ?: return false
+        val ctx = appContext ?: return false
+        if (replyText.isBlank()) return false
+        val intent = Intent()
+        val bundle = Bundle().apply {
+            putCharSequence(spec.remoteInput.resultKey, replyText)
+        }
+        RemoteInput.addResultsToIntent(arrayOf(spec.remoteInput), intent, bundle)
+        return runCatching {
+            spec.pendingIntent.send(ctx, 0, intent)
+            removeCard(card.id)
+            collapse()
+            true
+        }.getOrDefault(false)
     }
 
     fun toggleFlashlight() {
@@ -344,6 +447,24 @@ object CapsuleHub {
             if (backCameraId != null) {
                 camManager.setTorchMode(backCameraId, !_torchEnabled.value)
             }
+        }
+    }
+
+    fun toggleAutoRotate() {
+        val ctx = appContext ?: return
+        if (!Settings.System.canWrite(ctx)) return
+        runCatching {
+            val current = Settings.System.getInt(
+                ctx.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                0,
+            )
+            val next = if (current == 1) 0 else 1
+            Settings.System.putInt(
+                ctx.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                next,
+            )
         }
     }
 
@@ -405,6 +526,15 @@ object CapsuleHub {
                     accentArgb = 0xFF7C4DFF.toInt(),
                 ),
             )
+            CardKind.NAVIGATION -> upsertCard(
+                DynamicCard.NavigationCard(
+                    id = "demo_nav",
+                    packageName = "com.google.android.apps.maps",
+                    appName = "Maps",
+                    instruction = "Turn right onto Outer Ring Rd",
+                    etaOrDistance = "350 m • 12 min",
+                ),
+            )
             CardKind.NOTIFICATION -> upsertCard(
                 DynamicCard.NotificationCard(
                     id = "demo_notif",
@@ -449,8 +579,9 @@ object CapsuleHub {
                 DynamicCard.CallCard(
                     id = "demo_call",
                     callerName = "Sam",
-                    statusText = "Ongoing call • 02:14",
+                    statusText = "Ongoing call",
                     isIncoming = false,
+                    startedAtElapsedMs = safeElapsedRealtime() - 134_000L,
                 ),
             )
             CardKind.FLASHLIGHT -> setTorchState(!_torchEnabled.value)
@@ -461,6 +592,7 @@ object CapsuleHub {
 
     fun clearDemoCards() {
         removeCard("demo_notif")
+        removeCard("demo_nav")
         removeCard("demo_progress")
         removeCard("demo_timer")
         removeCard("demo_call")
@@ -488,6 +620,9 @@ object CapsuleHub {
             .take(limit)
             .toList()
     }
+
+    private fun safeElapsedRealtime(): Long =
+        runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
 
     private fun buildSlidersSnapshot(ctx: Context): DynamicCard.SlidersCard {
         val audio = ctx.getSystemService(AudioManager::class.java)

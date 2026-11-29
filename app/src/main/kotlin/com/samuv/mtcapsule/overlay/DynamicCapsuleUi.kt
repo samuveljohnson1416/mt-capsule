@@ -1,13 +1,13 @@
 package com.samuv.mtcapsule.overlay
 
-import android.content.Intent
-import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -24,6 +24,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,8 +36,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BluetoothConnected
@@ -47,7 +51,9 @@ import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -69,29 +75,39 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.unit.sp
 import com.samuv.mtcapsule.data.CapsuleHub
 import com.samuv.mtcapsule.model.CapsuleDisplayState
 import com.samuv.mtcapsule.model.CapsuleSettings
@@ -101,7 +117,10 @@ import com.samuv.mtcapsule.model.DynamicCard
 import com.samuv.mtcapsule.model.EventKind
 import com.samuv.mtcapsule.model.GestureType
 import com.samuv.mtcapsule.model.TransientEvent
+import com.samuv.mtcapsule.util.AppIconCache
+import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun DynamicCapsuleOverlay(
@@ -111,6 +130,8 @@ fun DynamicCapsuleOverlay(
     orderedCards: List<DynamicCard>,
     transientEvent: TransientEvent?,
     cutoutMetrics: CutoutMetrics,
+    animationsActive: Boolean = true,
+    maskSensitiveContent: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (!settings.capsuleEnabled) return
@@ -126,58 +147,56 @@ fun DynamicCapsuleOverlay(
     }
 
     val stiffness = Spring.StiffnessMediumLow * settings.animationSpeed.coerceIn(0.6f, 1.8f)
-    val damping = settings.bounceIntensity.dampingRatio
+    val damping = if (settings.reducedMotionMode) 1.0f else settings.bounceIntensity.dampingRatio
 
-    val targetWidth: Dp
-    val targetHeight: Dp
-    val targetRadius: Dp
+    val targetWidthDp: Dp
+    val targetHeightDp: Dp
+    val targetRadiusDp: Dp
 
     when (displayState) {
         CapsuleDisplayState.COLLAPSED -> {
             when (settings.collapsedStyle) {
                 CollapsedStyle.NONE -> {
-                    targetWidth = 1.dp
-                    targetHeight = 1.dp
-                    targetRadius = 1.dp
+                    targetWidthDp = 1.dp
+                    targetHeightDp = 1.dp
+                    targetRadiusDp = 1.dp
                 }
                 CollapsedStyle.DOT -> {
-                    targetWidth = 10.dp
-                    targetHeight = 10.dp
-                    targetRadius = 10.dp
+                    targetWidthDp = 10.dp
+                    targetHeightDp = 10.dp
+                    targetRadiusDp = 10.dp
                 }
                 CollapsedStyle.CAMERA_RING -> {
-                    targetWidth = cutoutWidthDp + 8.dp
-                    targetHeight = cutoutHeightDp + 4.dp
-                    targetRadius = (cutoutHeightDp + 4.dp) / 2
+                    targetWidthDp = cutoutWidthDp + 8.dp
+                    targetHeightDp = cutoutHeightDp + 4.dp
+                    targetRadiusDp = (cutoutHeightDp + 4.dp) / 2
                 }
             }
         }
         CapsuleDisplayState.MINI -> {
-            targetWidth = settings.miniWidthDp.dp
-            targetHeight = settings.miniHeightDp.dp
-            targetRadius = (settings.miniHeightDp / 2f).dp
+            targetWidthDp = settings.miniWidthDp.dp
+            targetHeightDp = settings.miniHeightDp.dp
+            targetRadiusDp = (settings.miniHeightDp / 2f).dp
         }
         CapsuleDisplayState.EXPANDED -> {
-            targetWidth = settings.expandedWidthDp.dp
-            targetHeight = expandedHeightFor(activeCard)
-            targetRadius = settings.cornerRadiusDp.dp
+            targetWidthDp = settings.expandedWidthDp.dp
+            targetHeightDp = expandedHeightFor(activeCard)
+            targetRadiusDp = settings.cornerRadiusDp.dp
         }
     }
 
-    val animatedWidth by animateDpAsState(
-        targetValue = targetWidth,
+    val targetWidthPx = remember(targetWidthDp, density) { with(density) { targetWidthDp.roundToPx() } }
+    val targetHeightPx = remember(targetHeightDp, density) { with(density) { targetHeightDp.roundToPx() } }
+
+    val animatedWidthPx by animateIntAsState(
+        targetValue = targetWidthPx,
         animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
-        label = "capsuleWidth",
+        label = "capsuleWidthPx",
     )
-    val animatedHeight by animateDpAsState(
-        targetValue = targetHeight,
+    val animatedHeightPx by animateIntAsState(
+        targetValue = targetHeightPx,
         animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
-        label = "capsuleHeight",
-    )
-    val animatedRadius by animateDpAsState(
-        targetValue = targetRadius,
-        animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
-        label = "capsuleRadius",
+        label = "capsuleHeightPx",
     )
 
     if (displayState == CapsuleDisplayState.COLLAPSED && settings.collapsedStyle == CollapsedStyle.NONE) {
@@ -189,12 +208,19 @@ fun DynamicCapsuleOverlay(
     val capsuleBg = Color(0xFF0A0A0D).copy(
         alpha = if (displayState == CapsuleDisplayState.COLLAPSED) settings.collapsedAlpha else 0.98f,
     )
-    val borderBrush = Brush.linearGradient(
-        listOf(
-            accentColor.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.7f else 0.45f),
-            Color.White.copy(alpha = 0.16f),
-        ),
-    )
+
+    val neonSweep = if (animationsActive && settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED) {
+        val transition = rememberInfiniteTransition(label = "neonSweep")
+        val shift by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
+            label = "neonPhase",
+        )
+        shift
+    } else {
+        0f
+    }
 
     val sideBubbleCard = remember(orderedCards, activeCard, settings.showSideBubbles, displayState) {
         if (settings.showSideBubbles && displayState == CapsuleDisplayState.MINI && orderedCards.size > 1) {
@@ -220,18 +246,53 @@ fun DynamicCapsuleOverlay(
     ) {
         Surface(
             modifier = Modifier
-                .width(animatedWidth)
-                .height(animatedHeight)
-                .clip(RoundedCornerShape(animatedRadius))
-                .border(
-                    width = if (displayState == CapsuleDisplayState.COLLAPSED) {
-                        settings.collapsedBorderDp.dp
+                .layout { measurable, constraints ->
+                    val w = animatedWidthPx.coerceAtLeast(1)
+                    val h = animatedHeightPx.coerceAtLeast(1)
+                    val placeable = measurable.measure(
+                        constraints.copy(minWidth = w, maxWidth = w, minHeight = h, maxHeight = h),
+                    )
+                    layout(w, h) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+                .clip(RoundedCornerShape(targetRadiusDp))
+                .drawWithCache {
+                    val strokePx = if (displayState == CapsuleDisplayState.COLLAPSED) {
+                        settings.collapsedBorderDp.dp.toPx()
+                    } else if (settings.neonBorderEnabled) {
+                        1.5.dp.toPx()
                     } else {
-                        1.dp
-                    },
-                    brush = borderBrush,
-                    shape = RoundedCornerShape(animatedRadius),
-                )
+                        1.dp.toPx()
+                    }
+                    val rPx = targetRadiusDp.toPx()
+                    val brush = if (settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED) {
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.85f),
+                                Color.White.copy(alpha = 0.35f),
+                                accentColor.copy(alpha = 0.7f),
+                            ),
+                            startX = -size.width * 0.5f + size.width * neonSweep,
+                            endX = size.width * 0.8f + size.width * neonSweep,
+                        )
+                    } else {
+                        Brush.linearGradient(
+                            listOf(
+                                accentColor.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.7f else 0.45f),
+                                Color.White.copy(alpha = 0.16f),
+                            ),
+                        )
+                    }
+                    onDrawWithContent {
+                        drawContent()
+                        drawRoundRect(
+                            brush = brush,
+                            cornerRadius = CornerRadius(rPx, rPx),
+                            style = Stroke(width = strokePx),
+                        )
+                    }
+                }
                 .pointerInput(displayState, settings.gestureBindings) {
                     detectTapGestures(
                         onTap = {
@@ -265,6 +326,10 @@ fun DynamicCapsuleOverlay(
                                     triggerHaptic()
                                     CapsuleHub.collapse()
                                 }
+                                dragY > 55f && displayState != CapsuleDisplayState.EXPANDED -> {
+                                    triggerHaptic()
+                                    CapsuleHub.handleGesture(GestureType.SWIPE_DOWN)
+                                }
                                 abs(dragX) > 55f && dragX < 0f -> {
                                     triggerHaptic()
                                     CapsuleHub.handleGesture(GestureType.SWIPE_LEFT)
@@ -277,7 +342,7 @@ fun DynamicCapsuleOverlay(
                         },
                     )
                 },
-            shape = RoundedCornerShape(animatedRadius),
+            shape = RoundedCornerShape(targetRadiusDp),
             color = capsuleBg,
             contentColor = Color.White,
             shadowElevation = if (displayState == CapsuleDisplayState.EXPANDED) 14.dp else 4.dp,
@@ -297,11 +362,17 @@ fun DynamicCapsuleOverlay(
                         transientEvent = transientEvent,
                         cutoutWidthDp = cutoutWidthDp,
                         accentColor = accentColor,
+                        animationsActive = animationsActive,
+                        rotateCover = settings.rotateAlbumCover,
+                        maskSensitiveContent = maskSensitiveContent,
                     )
                     CapsuleDisplayState.EXPANDED -> ExpandedContent(
                         card = activeCard,
                         orderedCards = orderedCards,
                         accentColor = accentColor,
+                        animationsActive = animationsActive,
+                        rotateCover = settings.rotateAlbumCover,
+                        maskSensitiveContent = maskSensitiveContent,
                     )
                 }
             }
@@ -356,6 +427,9 @@ private fun MiniContent(
     transientEvent: TransientEvent?,
     cutoutWidthDp: Dp,
     accentColor: Color,
+    animationsActive: Boolean,
+    rotateCover: Boolean,
+    maskSensitiveContent: Boolean,
 ) {
     Row(
         modifier = Modifier
@@ -390,6 +464,8 @@ private fun MiniContent(
             } else {
                 when (activeCard) {
                     is DynamicCard.MediaCard -> {
+                        val spinning = animationsActive && rotateCover && activeCard.isPlaying
+                        val spinAngle = rememberVinylAngle(spinning)
                         val art = activeCard.albumArt
                         if (art != null) {
                             Image(
@@ -398,6 +474,7 @@ private fun MiniContent(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(20.dp)
+                                    .graphicsLayer { rotationZ = spinAngle }
                                     .clip(CircleShape),
                             )
                         } else {
@@ -408,6 +485,23 @@ private fun MiniContent(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
+                    }
+                    is DynamicCard.NavigationCard -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Navigation,
+                            contentDescription = null,
+                            tint = Color(0xFF42A5F5),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = activeCard.appName,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     is DynamicCard.ChargingCard -> Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -431,13 +525,13 @@ private fun MiniContent(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Notifications,
+                            imageVector = if (maskSensitiveContent) Icons.Rounded.Lock else Icons.Rounded.Notifications,
                             contentDescription = null,
                             tint = accentColor,
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = activeCard.title,
+                            text = if (maskSensitiveContent) activeCard.appName else activeCard.title,
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -502,8 +596,15 @@ private fun MiniContent(
             } else {
                 when (activeCard) {
                     is DynamicCard.MediaCard -> EqualizerBars(
-                        isPlaying = activeCard.isPlaying,
+                        isPlaying = activeCard.isPlaying && animationsActive,
                         color = accentColor,
+                    )
+                    is DynamicCard.NavigationCard -> Text(
+                        text = activeCard.etaOrDistance.ifEmpty { "Live" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF81D4FA),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     is DynamicCard.ChargingCard -> Text(
                         text = activeCard.chargeSource.substringBefore(" "),
@@ -512,7 +613,7 @@ private fun MiniContent(
                         maxLines = 1,
                     )
                     is DynamicCard.NotificationCard -> Text(
-                        text = activeCard.text,
+                        text = if (maskSensitiveContent) "Locked" else activeCard.text,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.75f),
                         maxLines = 1,
@@ -533,12 +634,9 @@ private fun MiniContent(
                         color = Color(0xFFFFCA28),
                         fontWeight = FontWeight.Bold,
                     )
-                    is DynamicCard.CallCard -> Text(
-                        text = activeCard.callerName,
-                        style = MaterialTheme.typography.labelSmall,
+                    is DynamicCard.CallCard -> CallDurationText(
+                        startedAtElapsedMs = activeCard.startedAtElapsedMs,
                         color = Color(0xFF81C784),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     is DynamicCard.FlashlightCard -> Text(
                         text = "Torch",
@@ -557,6 +655,9 @@ private fun ExpandedContent(
     card: DynamicCard?,
     orderedCards: List<DynamicCard>,
     accentColor: Color,
+    animationsActive: Boolean,
+    rotateCover: Boolean,
+    maskSensitiveContent: Boolean,
 ) {
     Column(
         modifier = Modifier
@@ -565,8 +666,9 @@ private fun ExpandedContent(
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         when (card) {
-            is DynamicCard.MediaCard -> ExpandedMediaCard(card, accentColor)
-            is DynamicCard.NotificationCard -> ExpandedNotificationCard(card, accentColor)
+            is DynamicCard.MediaCard -> ExpandedMediaCard(card, accentColor, animationsActive, rotateCover)
+            is DynamicCard.NavigationCard -> ExpandedNavigationCard(card)
+            is DynamicCard.NotificationCard -> ExpandedNotificationCard(card, accentColor, maskSensitiveContent)
             is DynamicCard.ChargingCard -> ExpandedChargingCard(card)
             is DynamicCard.ProgressCard -> ExpandedProgressCard(card, accentColor)
             is DynamicCard.TimerCard -> ExpandedTimerCard(card)
@@ -617,7 +719,13 @@ private fun ExpandedContent(
 }
 
 @Composable
-private fun ExpandedMediaCard(card: DynamicCard.MediaCard, accentColor: Color) {
+private fun ExpandedMediaCard(
+    card: DynamicCard.MediaCard,
+    accentColor: Color,
+    animationsActive: Boolean,
+    rotateCover: Boolean,
+) {
+    val spinAngle = rememberVinylAngle(animationsActive && rotateCover && card.isPlaying)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -631,14 +739,17 @@ private fun ExpandedMediaCard(card: DynamicCard.MediaCard, accentColor: Color) {
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(54.dp)
-                        .clip(RoundedCornerShape(14.dp)),
+                        .graphicsLayer { rotationZ = spinAngle }
+                        .clip(if (rotateCover) CircleShape else RoundedCornerShape(14.dp))
+                        .clickable { CapsuleHub.launchApp(card.packageName) },
                 )
             } else {
                 Box(
                     modifier = Modifier
                         .size(54.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(accentColor.copy(alpha = 0.25f)),
+                        .background(accentColor.copy(alpha = 0.25f))
+                        .clickable { CapsuleHub.launchApp(card.packageName) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = accentColor)
@@ -665,7 +776,7 @@ private fun ExpandedMediaCard(card: DynamicCard.MediaCard, accentColor: Color) {
                     color = accentColor,
                 )
             }
-            EqualizerBars(isPlaying = card.isPlaying, color = accentColor)
+            EqualizerBars(isPlaying = card.isPlaying && animationsActive, color = accentColor)
         }
 
         if (card.durationMs > 0L) {
@@ -734,25 +845,92 @@ private fun ExpandedMediaCard(card: DynamicCard.MediaCard, accentColor: Color) {
 }
 
 @Composable
-private fun ExpandedNotificationCard(card: DynamicCard.NotificationCard, accentColor: Color) {
+private fun ExpandedNavigationCard(card: DynamicCard.NavigationCard) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF42A5F5).copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Navigation, contentDescription = null, tint = Color(0xFF42A5F5))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(card.appName, style = MaterialTheme.typography.labelSmall, color = Color(0xFF81D4FA))
+                Text(
+                    text = card.instruction,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (card.etaOrDistance.isNotEmpty()) {
+                    Text(
+                        text = card.etaOrDistance,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                }
+            }
+        }
+        FilledTonalButton(
+            onClick = {
+                val pending = card.contentIntent
+                if (pending != null) runCatching { pending.send() } else CapsuleHub.launchApp(card.packageName)
+                CapsuleHub.collapse()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Open Navigation")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExpandedNotificationCard(
+    card: DynamicCard.NotificationCard,
+    accentColor: Color,
+    maskSensitiveContent: Boolean,
+) {
+    val context = LocalContext.current
+    val appIcon = remember(card.packageName) { AppIconCache.getIcon(context, card.packageName, 64) }
+    var replyText by remember(card.id) { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.22f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Notifications, contentDescription = null, tint = accentColor)
+            if (appIcon != null) {
+                Image(
+                    bitmap = appIcon,
+                    contentDescription = card.appName,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Notifications, contentDescription = null, tint = accentColor)
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(card.appName, style = MaterialTheme.typography.labelSmall, color = accentColor)
                 Text(
-                    card.title,
+                    text = if (maskSensitiveContent) "New notification" else card.title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -760,7 +938,14 @@ private fun ExpandedNotificationCard(card: DynamicCard.NotificationCard, accentC
                 )
             }
         }
-        if (card.text.isNotEmpty()) {
+
+        if (maskSensitiveContent) {
+            Text(
+                text = "Unlock your Realme GT Neo 3 to read message content.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.7f),
+            )
+        } else if (card.text.isNotEmpty()) {
             Text(
                 text = card.text,
                 style = MaterialTheme.typography.bodySmall,
@@ -769,26 +954,96 @@ private fun ExpandedNotificationCard(card: DynamicCard.NotificationCard, accentC
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
-                onClick = {
-                    val pending = card.contentIntent
-                    if (pending != null) {
-                        runCatching { pending.send() }
-                    } else {
-                        CapsuleHub.launchApp(card.packageName)
+
+        val replySpec = if (!maskSensitiveContent) card.inlineReply else null
+        if (replySpec != null) {
+            if (replySpec.choices.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    replySpec.choices.forEach { choice ->
+                        Surface(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { CapsuleHub.sendInlineReply(card, choice) },
+                            shape = CircleShape,
+                            color = accentColor.copy(alpha = 0.22f),
+                            contentColor = Color.White,
+                        ) {
+                            Text(
+                                text = choice,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
-                    CapsuleHub.removeCard(card.id)
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Open")
+                }
             }
-            FilledTonalButton(
-                onClick = { CapsuleHub.removeCard(card.id) },
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("Dismiss")
+                BasicTextField(
+                    value = replyText,
+                    onValueChange = { replyText = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                    cursorBrush = SolidColor(accentColor),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { state ->
+                            CapsuleHub.setOverlayInputFocused(state.isFocused)
+                        },
+                    decorationBox = { inner ->
+                        if (replyText.isEmpty()) {
+                            Text(
+                                "Reply...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.5f),
+                            )
+                        }
+                        inner()
+                    },
+                )
+                FilledIconButton(
+                    onClick = { CapsuleHub.sendInlineReply(card, replyText) },
+                    enabled = replyText.isNotBlank(),
+                    modifier = Modifier.size(28.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = accentColor),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send Reply",
+                        modifier = Modifier.size(14.dp),
+                        tint = Color.Black,
+                    )
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        val pending = card.contentIntent
+                        if (pending != null) {
+                            runCatching { pending.send() }
+                        } else {
+                            CapsuleHub.launchApp(card.packageName)
+                        }
+                        CapsuleHub.removeCard(card.id)
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Open")
+                }
+                FilledTonalButton(
+                    onClick = { CapsuleHub.removeCard(card.id) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Dismiss")
+                }
             }
         }
     }
@@ -938,7 +1193,11 @@ private fun ExpandedCallCard(card: DynamicCard.CallCard) {
             }
             Column {
                 Text(card.callerName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(card.statusText, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(card.statusText, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
+                    Text("•", color = Color.White.copy(alpha = 0.5f))
+                    CallDurationText(startedAtElapsedMs = card.startedAtElapsedMs, color = Color(0xFF81C784))
+                }
             }
         }
         FilledTonalButton(
@@ -950,6 +1209,27 @@ private fun ExpandedCallCard(card: DynamicCard.CallCard) {
             Text("Open")
         }
     }
+}
+
+@Composable
+private fun CallDurationText(startedAtElapsedMs: Long, color: Color) {
+    var elapsedSec by remember(startedAtElapsedMs) {
+        mutableLongStateOf(((SystemClock.elapsedRealtime() - startedAtElapsedMs) / 1000L).coerceAtLeast(0L))
+    }
+    LaunchedEffect(startedAtElapsedMs) {
+        while (true) {
+            elapsedSec = ((SystemClock.elapsedRealtime() - startedAtElapsedMs) / 1000L).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
+    val mins = elapsedSec / 60L
+    val secs = elapsedSec % 60L
+    Text(
+        text = "%02d:%02d".format(mins, secs),
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        fontWeight = FontWeight.Bold,
+    )
 }
 
 @Composable
@@ -1045,8 +1325,8 @@ private fun ExpandedShortcutsCard(card: DynamicCard.ShortcutsCard) {
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             card.apps.take(4).forEach { app ->
-                val iconDrawable: Drawable? = remember(app.packageName) {
-                    runCatching { context.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
+                val iconBmp = remember(app.packageName) {
+                    AppIconCache.getIcon(context, app.packageName, 72)
                 }
                 Column(
                     modifier = Modifier
@@ -1056,10 +1336,9 @@ private fun ExpandedShortcutsCard(card: DynamicCard.ShortcutsCard) {
                         .padding(6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (iconDrawable != null) {
-                        val bmp = remember(iconDrawable) { iconDrawable.toBitmap(72, 72).asImageBitmap() }
+                    if (iconBmp != null) {
                         Image(
-                            bitmap = bmp,
+                            bitmap = iconBmp,
                             contentDescription = app.label,
                             modifier = Modifier
                                 .size(38.dp)
@@ -1112,7 +1391,39 @@ private fun MiniActionPill(
 }
 
 @Composable
+private fun rememberVinylAngle(spinning: Boolean): Float {
+    if (!spinning) return 0f
+    val transition = rememberInfiniteTransition(label = "vinyl")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
+        label = "vinylAngle",
+    )
+    return angle
+}
+
+@Composable
 private fun EqualizerBars(isPlaying: Boolean, color: Color) {
+    if (!isPlaying) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.height(14.dp),
+        ) {
+            repeat(3) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(color),
+                )
+            }
+        }
+        return
+    }
+
     val transition = rememberInfiniteTransition(label = "eq")
     val b1 by transition.animateFloat(
         initialValue = 0.35f,
@@ -1139,12 +1450,11 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
         modifier = Modifier.height(14.dp),
     ) {
         listOf(b1, b2, b3).forEach { frac ->
-            val scaleY = if (isPlaying) frac else 0.35f
             Box(
                 modifier = Modifier
                     .width(3.dp)
                     .height(14.dp)
-                    .graphicsLayer { this.scaleY = scaleY }
+                    .graphicsLayer { scaleY = frac }
                     .clip(CircleShape)
                     .background(color),
             )
@@ -1154,8 +1464,9 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
 
 private fun expandedHeightFor(card: DynamicCard?): Dp = when (card) {
     is DynamicCard.MediaCard -> 212.dp
+    is DynamicCard.NotificationCard -> if (card.inlineReply != null) 224.dp else 178.dp
     is DynamicCard.SlidersCard -> 196.dp
-    is DynamicCard.NotificationCard -> 178.dp
+    is DynamicCard.NavigationCard -> 168.dp
     is DynamicCard.ProgressCard -> 162.dp
     is DynamicCard.ShortcutsCard -> 156.dp
     else -> 144.dp
@@ -1165,6 +1476,7 @@ private fun resolveAccentColor(card: DynamicCard?, event: TransientEvent?, fallb
     if (event != null) return Color(event.accentArgb)
     return when (card) {
         is DynamicCard.MediaCard -> card.accentArgb?.let { Color(it) } ?: fallback
+        is DynamicCard.NavigationCard -> Color(0xFF42A5F5)
         is DynamicCard.ChargingCard -> Color(0xFF66BB6A)
         is DynamicCard.TimerCard -> Color(0xFFFFCA28)
         is DynamicCard.CallCard -> Color(0xFF66BB6A)
@@ -1175,6 +1487,7 @@ private fun resolveAccentColor(card: DynamicCard?, event: TransientEvent?, fallb
 
 private fun iconForCard(card: DynamicCard): ImageVector = when (card) {
     is DynamicCard.MediaCard -> Icons.Rounded.MusicNote
+    is DynamicCard.NavigationCard -> Icons.Rounded.Navigation
     is DynamicCard.NotificationCard -> Icons.Rounded.Notifications
     is DynamicCard.ChargingCard -> Icons.Rounded.Bolt
     is DynamicCard.ProgressCard -> Icons.Rounded.Download

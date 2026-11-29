@@ -6,8 +6,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,6 +98,40 @@ fun HomeScreen(
     val camLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { CapsuleHub.refreshServiceStatus(context) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(CapsuleHub.exportSettingsJson().toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Settings exported", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "Export failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val imported = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    val json = input.bufferedReader().readText()
+                    CapsuleHub.importSettingsJson(json)
+                } ?: false
+            }.getOrDefault(false)
+            Toast.makeText(
+                context,
+                if (imported) "Settings restored" else "Invalid backup file",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -239,6 +278,16 @@ fun HomeScreen(
                             leadingIcon = { Icon(Icons.Rounded.Timer, null, Modifier.size(16.dp)) },
                         )
                         AssistChip(
+                            onClick = { CapsuleHub.triggerDemoCard(CardKind.NAVIGATION) },
+                            label = { Text("Maps Nav") },
+                            leadingIcon = { Icon(Icons.Rounded.Navigation, null, Modifier.size(16.dp)) },
+                        )
+                        AssistChip(
+                            onClick = { CapsuleHub.triggerDemoCard(CardKind.CALL) },
+                            label = { Text("Call") },
+                            leadingIcon = { Icon(Icons.Rounded.Call, null, Modifier.size(16.dp)) },
+                        )
+                        AssistChip(
                             onClick = { CapsuleHub.triggerDemoCard(CardKind.SLIDERS) },
                             label = { Text("Sliders") },
                             leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp)) },
@@ -354,6 +403,49 @@ fun HomeScreen(
                 actionLabel = if (status.cameraPermissionGranted) "Allowed" else "Grant",
                 onClick = { camLauncher.launch(Manifest.permission.CAMERA) },
             )
+        }
+
+        item(key = "backup_restore", contentType = "backup") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Backup & Restore",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Export or restore your Realme GT Neo 3 cutout, gesture, and card setup as JSON.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilledTonalButton(
+                            onClick = { exportLauncher.launch("mt_capsule_backup.json") },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.Backup, null, Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Export")
+                        }
+                        OutlinedButton(
+                            onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.Restore, null, Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Import")
+                        }
+                    }
+                }
+            }
         }
     }
 }

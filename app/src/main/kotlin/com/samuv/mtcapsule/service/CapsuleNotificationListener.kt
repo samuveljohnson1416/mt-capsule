@@ -8,11 +8,13 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.graphics.ColorUtils
 import com.samuv.mtcapsule.data.CapsuleHub
 import com.samuv.mtcapsule.model.DynamicCard
+import com.samuv.mtcapsule.model.InlineReplySpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +26,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Listens to active MediaSessions and system notifications to power Media Player,
- * Notifications, Progress/Download, Timer, and Call Dynamic Cards.
+ * Navigation, Notifications (with inline RemoteInput reply), Progress, Timer, and Call cards.
  */
 class CapsuleNotificationListener : NotificationListenerService() {
 
@@ -32,6 +34,12 @@ class CapsuleNotificationListener : NotificationListenerService() {
     private var mediaSessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
     private var progressTickJob: Job? = null
+    private var pausedTimeoutJob: Job? = null
+
+    private var cachedTrackKey: String? = null
+    private var cachedArt: Bitmap? = null
+    private var cachedAccent: Int? = null
+    private val callStartTimes = mutableMapOf<String, Long>()
 
     private val mediaCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
@@ -88,6 +96,7 @@ class CapsuleNotificationListener : NotificationListenerService() {
         CapsuleHub.setNotificationListenerBound(false)
         CapsuleHub.mediaDelegate = null
         progressTickJob?.cancel()
+        pausedTimeoutJob?.cancel()
         activeController?.unregisterCallback(mediaCallback)
         activeController = null
         runCatching { mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsListener) }
@@ -106,7 +115,9 @@ class CapsuleNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         sbn ?: return
         val key = sbn.key
+        callStartTimes.remove(key)
         CapsuleHub.removeCard("notif_$key")
+        CapsuleHub.removeCard("nav_$key")
         CapsuleHub.removeCard("progress_$key")
         CapsuleHub.removeCard("timer_$key")
         CapsuleHub.removeCard("call_$key")
@@ -138,6 +149,16 @@ class CapsuleNotificationListener : NotificationListenerService() {
                 stateCode != PlaybackState.STATE_BUFFERING)
         ) {
             progressTickJob?.cancel()
+            pausedTimeoutJob?.cancel()
+            CapsuleHub.removeCard("media")
+            return
+        }
+
+        val isPlaying = stateCode == PlaybackState.STATE_PLAYING
+        val keepMinutes = CapsuleHub.settings.value.keepPausedMediaMinutes
+        if (!isPlaying && keepMinutes == 0) {
+            progressTickJob?.cancel()
+            pausedTimeoutJob?.cancel()
             CapsuleHub.removeCard("media")
             return
         }
@@ -150,11 +171,16 @@ class CapsuleNotificationListener : NotificationListenerService() {
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: resolveAppName(controller.packageName)
         val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-        val rawArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-        val art = rawArt?.let { downscaleArt(it) }
-        val accent = art?.let { extractDominantAccent(it) }
-        val isPlaying = stateCode == PlaybackState.STATE_PLAYING
+
+        val trackKey = "${controller.packageName}|$title|$artist"
+        if (trackKey != cachedTrackKey || cachedArt == null) {
+            cachedTrackKey = trackKey
+            @Suppress("DEPRECATION")
+            val rawArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            cachedArt = rawArt?.let { downscaleArt(it) }
+            cachedAccent = cachedArt?.let { extractDominantAccent(it) }
+        }
 
         CapsuleHub.upsertCard(
             DynamicCard.MediaCard(
@@ -165,24 +191,35 @@ class CapsuleNotificationListener : NotificationListenerService() {
                 isPlaying = isPlaying,
                 positionMs = playbackState?.position?.coerceAtLeast(0L) ?: 0L,
                 durationMs = duration.coerceAtLeast(0L),
-                albumArt = art,
-                accentArgb = accent,
+                albumArt = cachedArt,
+                accentArgb = cachedAccent,
             ),
         )
+
+        pausedTimeoutJob?.cancel()
+        if (!isPlaying && keepMinutes > 0) {
+            pausedTimeoutJob = scope.launch {
+                delay(keepMinutes * 60_000L)
+                if (activeController?.playbackState?.state != PlaybackState.STATE_PLAYING) {
+                    CapsuleHub.removeCard("media")
+                }
+            }
+        }
 
         progressTickJob?.cancel()
         if (isPlaying && duration > 0L) {
             progressTickJob = scope.launch {
                 while (isActive && activeController?.playbackState?.state == PlaybackState.STATE_PLAYING) {
                     delay(1000L)
+                    if (!CapsuleHub.isScreenOn.value) continue
                     val cur = activeController?.playbackState ?: break
-                    val elapsed = (System.currentTimeMillis() - cur.lastPositionUpdateTime).coerceAtLeast(0L)
+                    val elapsed = (SystemClock.elapsedRealtime() - cur.lastPositionUpdateTime).coerceAtLeast(0L)
                     val estimatedPos = (cur.position + (elapsed * cur.playbackSpeed).toLong())
                         .coerceIn(0L, duration)
                     val currentCard = CapsuleHub.orderedCards.value
                         .filterIsInstance<DynamicCard.MediaCard>()
                         .firstOrNull()
-                    if (currentCard != null) {
+                    if (currentCard != null && currentCard.positionMs != estimatedPos) {
                         CapsuleHub.upsertCard(currentCard.copy(positionMs = estimatedPos))
                     }
                 }
@@ -197,16 +234,35 @@ class CapsuleNotificationListener : NotificationListenerService() {
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         val appName = resolveAppName(sbn.packageName)
         val key = sbn.key
 
         if (notification.category == Notification.CATEGORY_CALL) {
+            val started = callStartTimes.getOrPut(key) { SystemClock.elapsedRealtime() }
             CapsuleHub.upsertCard(
                 DynamicCard.CallCard(
                     id = "call_$key",
                     callerName = title.ifEmpty { appName },
                     statusText = text.ifEmpty { "Call in progress" },
-                    isIncoming = sbn.isOngoing.not(),
+                    isIncoming = !sbn.isOngoing,
+                    startedAtElapsedMs = started,
+                    contentIntent = notification.contentIntent,
+                ),
+            )
+            return
+        }
+
+        if (notification.category == Notification.CATEGORY_NAVIGATION ||
+            (sbn.isOngoing && sbn.packageName == MAPS_PACKAGE && (title.isNotEmpty() || text.isNotEmpty()))
+        ) {
+            CapsuleHub.upsertCard(
+                DynamicCard.NavigationCard(
+                    id = "nav_$key",
+                    packageName = sbn.packageName,
+                    appName = appName,
+                    instruction = title.ifEmpty { text },
+                    etaOrDistance = listOf(text, subText).firstOrNull { it.isNotEmpty() && it != title }.orEmpty(),
                     contentIntent = notification.contentIntent,
                 ),
             )
@@ -252,6 +308,7 @@ class CapsuleNotificationListener : NotificationListenerService() {
         }
 
         if (!sbn.isOngoing && (title.isNotEmpty() || text.isNotEmpty())) {
+            val replySpec = extractInlineReply(notification)
             CapsuleHub.upsertCard(
                 DynamicCard.NotificationCard(
                     id = "notif_$key",
@@ -261,9 +318,27 @@ class CapsuleNotificationListener : NotificationListenerService() {
                     text = text,
                     timestampMs = sbn.postTime,
                     contentIntent = notification.contentIntent,
+                    inlineReply = replySpec,
                 ),
             )
         }
+    }
+
+    private fun extractInlineReply(notification: Notification): InlineReplySpec? {
+        val actions = notification.actions ?: return null
+        for (action in actions) {
+            val inputs = action.remoteInputs ?: continue
+            val input = inputs.firstOrNull { it.allowFreeFormInput } ?: continue
+            val pending = action.actionIntent ?: continue
+            val choices = input.choices?.map { it.toString() }.orEmpty().take(3)
+            return InlineReplySpec(
+                actionTitle = action.title?.toString() ?: "Reply",
+                pendingIntent = pending,
+                remoteInput = input,
+                choices = choices,
+            )
+        }
+        return null
     }
 
     private fun resolveAppName(pkg: String): String {
@@ -311,5 +386,9 @@ class CapsuleNotificationListener : NotificationListenerService() {
         hsl[1] = hsl[1].coerceAtLeast(0.45f)
         hsl[2] = hsl[2].coerceIn(0.45f, 0.72f)
         return ColorUtils.HSLToColor(hsl)
+    }
+
+    private companion object {
+        const val MAPS_PACKAGE = "com.google.android.apps.maps"
     }
 }

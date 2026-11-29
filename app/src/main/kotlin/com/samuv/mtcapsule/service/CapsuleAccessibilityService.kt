@@ -10,8 +10,8 @@ import com.samuv.mtcapsule.data.CapsuleHub
 import com.samuv.mtcapsule.overlay.CapsuleOverlayController
 
 /**
- * Hosts the Dynamic Island overlay window via TYPE_ACCESSIBILITY_OVERLAY and executes
- * accessibility actions (lock screen, screenshot, scroll-to-top).
+ * Hosts the Dynamic Island overlay window via TYPE_ACCESSIBILITY_OVERLAY, tracks foreground
+ * app visibility rules, and executes system accessibility actions.
  */
 class CapsuleAccessibilityService : AccessibilityService() {
 
@@ -21,6 +21,9 @@ class CapsuleAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         CapsuleHub.init(applicationContext)
+        CapsuleHub.setLandscape(
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
+        )
 
         systemEventMonitor = SystemEventMonitor(applicationContext).also { it.start() }
         overlayController = CapsuleOverlayController(this).also { it.attach() }
@@ -37,6 +40,26 @@ class CapsuleAccessibilityService : AccessibilityService() {
             override fun scrollToTop() {
                 dispatchScrollToTopGesture()
             }
+
+            override fun navigateBack() {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+
+            override fun navigateHome() {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+
+            override fun openRecents() {
+                performGlobalAction(GLOBAL_ACTION_RECENTS)
+            }
+
+            override fun openNotifications() {
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            }
+
+            override fun openQuickSettings() {
+                performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            }
         }
 
         CapsuleHub.refreshServiceStatus(applicationContext)
@@ -44,10 +67,18 @@ class CapsuleAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        CapsuleHub.setLandscape(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
         overlayController?.detectCutoutMetrics()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            if (!pkg.isNullOrBlank() && pkg != packageName) {
+                CapsuleHub.setForegroundPackage(pkg)
+            }
+        }
+    }
 
     override fun onInterrupt() = Unit
 

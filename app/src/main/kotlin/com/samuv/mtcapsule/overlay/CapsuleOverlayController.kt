@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.runtime.collectAsState
@@ -31,7 +32,7 @@ import kotlin.math.roundToInt
 
 /**
  * Manages the WindowManager TYPE_ACCESSIBILITY_OVERLAY hosting the Compose Dynamic Island,
- * including automatic DisplayCutout calibration for Realme GT Neo 3.
+ * diffing LayoutParams to avoid redundant IPC calls and dynamically toggling focusability for inline reply.
  */
 class CapsuleOverlayController(private val context: Context) {
 
@@ -40,7 +41,10 @@ class CapsuleOverlayController(private val context: Context) {
 
     private var rootContainer: FrameLayout? = null
     private var lifecycleOwner: CapsuleOverlayLifecycleOwner? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
+    private var lastX = Int.MIN_VALUE
+    private var lastY = Int.MIN_VALUE
+    private var lastFlags = Int.MIN_VALUE
+    private var lastVisible = true
     private var observerJob: Job? = null
 
     fun attach() {
@@ -75,19 +79,26 @@ class CapsuleOverlayController(private val context: Context) {
                 val orderedCards by CapsuleHub.orderedCards.collectAsState()
                 val transientEvent by CapsuleHub.transientEvent.collectAsState()
                 val cutout by CapsuleHub.cutoutMetrics.collectAsState()
+                val hidden by CapsuleHub.isOverlayHidden.collectAsState()
+                val isScreenOn by CapsuleHub.isScreenOn.collectAsState()
+                val isLocked by CapsuleHub.isDeviceLocked.collectAsState()
 
-                MTCapsuleTheme(
-                    themeMode = settings.themeMode,
-                    dynamicColor = settings.useMonetColors,
-                ) {
-                    DynamicCapsuleOverlay(
-                        settings = settings,
-                        displayState = displayState,
-                        activeCard = activeCard,
-                        orderedCards = orderedCards,
-                        transientEvent = transientEvent,
-                        cutoutMetrics = cutout,
-                    )
+                if (!hidden) {
+                    MTCapsuleTheme(
+                        themeMode = settings.themeMode,
+                        dynamicColor = settings.useMonetColors,
+                    ) {
+                        DynamicCapsuleOverlay(
+                            settings = settings,
+                            displayState = displayState,
+                            activeCard = activeCard,
+                            orderedCards = orderedCards,
+                            transientEvent = transientEvent,
+                            cutoutMetrics = cutout,
+                            animationsActive = isScreenOn && !settings.reducedMotionMode,
+                            maskSensitiveContent = settings.hideMessageContentOnLockScreen && isLocked,
+                        )
+                    }
                 }
             }
         }
@@ -97,8 +108,12 @@ class CapsuleOverlayController(private val context: Context) {
             CapsuleHub.settings.value,
             CapsuleHub.displayState.value,
             CapsuleHub.cutoutMetrics.value,
+            CapsuleHub.isOverlayHidden.value,
+            CapsuleHub.overlayInputFocused.value,
         )
-        layoutParams = params
+        lastX = params.x
+        lastY = params.y
+        lastFlags = params.flags
         rootContainer = container
 
         runCatching {
@@ -110,10 +125,12 @@ class CapsuleOverlayController(private val context: Context) {
                 CapsuleHub.settings,
                 CapsuleHub.displayState,
                 CapsuleHub.cutoutMetrics,
-            ) { settings, state, cutout ->
-                Triple(settings, state, cutout)
-            }.collect { (settings, state, cutout) ->
-                updateWindowLayout(settings, state, cutout)
+                CapsuleHub.isOverlayHidden,
+                CapsuleHub.overlayInputFocused,
+            ) { settings, state, cutout, hidden, inputFocused ->
+                OverlayLayoutSpec(settings, state, cutout, hidden, inputFocused)
+            }.collect { spec ->
+                updateWindowLayout(spec)
             }
         }
     }
@@ -137,9 +154,9 @@ class CapsuleOverlayController(private val context: Context) {
             CutoutMetrics(
                 detected = false,
                 centerXFraction = 0.5f,
-                topPx = dpToPx(8f),
-                widthPx = dpToPx(34f),
-                heightPx = dpToPx(34f),
+                topPx = 0,
+                widthPx = 116,
+                heightPx = 96,
                 screenWidthPx = bounds.width(),
             )
         }
@@ -158,14 +175,27 @@ class CapsuleOverlayController(private val context: Context) {
         scope.cancel()
     }
 
-    private fun updateWindowLayout(
-        settings: CapsuleSettings,
-        state: CapsuleDisplayState,
-        cutout: CutoutMetrics,
-    ) {
+    private fun updateWindowLayout(spec: OverlayLayoutSpec) {
         val view = rootContainer ?: return
-        val updated = createLayoutParams(settings, state, cutout)
-        layoutParams = updated
+        val shouldBeVisible = !spec.hidden
+        if (shouldBeVisible != lastVisible) {
+            lastVisible = shouldBeVisible
+            view.visibility = if (shouldBeVisible) View.VISIBLE else View.GONE
+        }
+
+        val updated = createLayoutParams(
+            spec.settings,
+            spec.state,
+            spec.cutout,
+            spec.hidden,
+            spec.inputFocused,
+        )
+        if (updated.x == lastX && updated.y == lastY && updated.flags == lastFlags) {
+            return
+        }
+        lastX = updated.x
+        lastY = updated.y
+        lastFlags = updated.flags
         runCatching {
             windowManager?.updateViewLayout(view, updated)
         }
@@ -175,19 +205,21 @@ class CapsuleOverlayController(private val context: Context) {
         settings: CapsuleSettings,
         state: CapsuleDisplayState,
         cutout: CutoutMetrics,
+        hidden: Boolean,
+        inputFocused: Boolean,
     ): WindowManager.LayoutParams {
-        val isInteractive = settings.capsuleEnabled &&
+        val isInteractive = !hidden && settings.capsuleEnabled &&
             (state != CapsuleDisplayState.COLLAPSED || settings.collapsedStyle != CollapsedStyle.NONE)
 
-        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
 
-        val flags = if (isInteractive) {
-            baseFlags
-        } else {
-            baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        if (!inputFocused || state != CapsuleDisplayState.EXPANDED) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        if (!isInteractive) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
 
         val yPx = when (settings.capsuleMode) {
@@ -216,7 +248,13 @@ class CapsuleOverlayController(private val context: Context) {
         }
     }
 
-    private fun dpToPx(dp: Float): Int {
-        return (dp * context.resources.displayMetrics.density).roundToInt()
-    }
+    private fun dpToPx(dp: Float): Int = (dp * context.resources.displayMetrics.density).roundToInt()
+
+    private data class OverlayLayoutSpec(
+        val settings: CapsuleSettings,
+        val state: CapsuleDisplayState,
+        val cutout: CutoutMetrics,
+        val hidden: Boolean,
+        val inputFocused: Boolean,
+    )
 }

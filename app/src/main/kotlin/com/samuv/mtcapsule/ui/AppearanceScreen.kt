@@ -208,6 +208,100 @@ fun AppearanceScreen(
                             },
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Neon glow border", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = settings.neonBorderEnabled,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(neonBorderEnabled = checked) }
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Spinning vinyl album cover", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = settings.rotateAlbumCover,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(rotateAlbumCover = checked) }
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Reduced motion (battery saver)", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = settings.reducedMotionMode,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(reducedMotionMode = checked) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "visibility_card", contentType = "section") {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Smart Visibility & Privacy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Hide in landscape / fullscreen", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = settings.hideInLandscape,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(hideInLandscape = checked) }
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Hide completely on lock screen", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = settings.hideOnLockScreen,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(hideOnLockScreen = checked) }
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Mask message content while locked", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = settings.hideMessageContentOnLockScreen,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(hideMessageContentOnLockScreen = checked) }
+                            },
+                        )
+                    }
                 }
             }
         }
