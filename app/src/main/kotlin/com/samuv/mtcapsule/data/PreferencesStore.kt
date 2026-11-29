@@ -60,6 +60,7 @@ class PreferencesStore(context: Context) {
             rotateAlbumCover = prefs.getBoolean(KEY_ROTATE_COVER, default.rotateAlbumCover),
             neonBorderEnabled = prefs.getBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
             reducedMotionMode = prefs.getBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
+            highRefreshRate120Hz = prefs.getBoolean(KEY_HIGH_REFRESH_120HZ, default.highRefreshRate120Hz),
             keepPausedMediaMinutes = prefs.getInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
             hiddenAppPackages = decodeStringSet(prefs.getString(KEY_HIDDEN_APPS, null)),
             mutedNotificationPackages = decodeStringSet(prefs.getString(KEY_MUTED_NOTIFS, null)),
@@ -98,6 +99,7 @@ class PreferencesStore(context: Context) {
             putBoolean(KEY_ROTATE_COVER, settings.rotateAlbumCover)
             putBoolean(KEY_NEON_BORDER, settings.neonBorderEnabled)
             putBoolean(KEY_REDUCED_MOTION, settings.reducedMotionMode)
+            putBoolean(KEY_HIGH_REFRESH_120HZ, settings.highRefreshRate120Hz)
             putInt(KEY_KEEP_PAUSED_MIN, settings.keepPausedMediaMinutes)
             putString(KEY_HIDDEN_APPS, settings.hiddenAppPackages.joinToString(","))
             putString(KEY_MUTED_NOTIFS, settings.mutedNotificationPackages.joinToString(","))
@@ -140,6 +142,7 @@ class PreferencesStore(context: Context) {
             root.put(KEY_ROTATE_COVER, settings.rotateAlbumCover)
             root.put(KEY_NEON_BORDER, settings.neonBorderEnabled)
             root.put(KEY_REDUCED_MOTION, settings.reducedMotionMode)
+            root.put(KEY_HIGH_REFRESH_120HZ, settings.highRefreshRate120Hz)
             root.put(KEY_KEEP_PAUSED_MIN, settings.keepPausedMediaMinutes)
             root.put(KEY_HIDDEN_APPS, JSONArray(settings.hiddenAppPackages.toList()))
             root.put(KEY_MUTED_NOTIFS, JSONArray(settings.mutedNotificationPackages.toList()))
@@ -189,6 +192,7 @@ class PreferencesStore(context: Context) {
                 rotateAlbumCover = obj.optBoolean(KEY_ROTATE_COVER, default.rotateAlbumCover),
                 neonBorderEnabled = obj.optBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
                 reducedMotionMode = obj.optBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
+                highRefreshRate120Hz = obj.optBoolean(KEY_HIGH_REFRESH_120HZ, default.highRefreshRate120Hz),
                 keepPausedMediaMinutes = obj.optInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
                 hiddenAppPackages = jsonStringList(obj.optJSONArray(KEY_HIDDEN_APPS)).toSet(),
                 mutedNotificationPackages = jsonStringList(obj.optJSONArray(KEY_MUTED_NOTIFS)).toSet(),
@@ -251,6 +255,7 @@ class PreferencesStore(context: Context) {
         const val KEY_ROTATE_COVER = "rotate_cover"
         const val KEY_NEON_BORDER = "neon_border"
         const val KEY_REDUCED_MOTION = "reduced_motion"
+        const val KEY_HIGH_REFRESH_120HZ = "high_refresh_120hz"
         const val KEY_KEEP_PAUSED_MIN = "keep_paused_min"
         const val KEY_HIDDEN_APPS = "hidden_apps"
         const val KEY_MUTED_NOTIFS = "muted_notifs"

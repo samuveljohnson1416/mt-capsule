@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.samuv.mtcapsule.data.CapsuleHub
@@ -32,6 +33,7 @@ import com.samuv.mtcapsule.model.CapsuleSettings
 import com.samuv.mtcapsule.model.CollapsedStyle
 import com.samuv.mtcapsule.model.CutoutMetrics
 import com.samuv.mtcapsule.model.ThemeMode
+import com.samuv.mtcapsule.util.DisplayRefreshHelper
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -41,6 +43,8 @@ fun AppearanceScreen(
     settings: CapsuleSettings,
     cutoutMetrics: CutoutMetrics,
 ) {
+    val context = LocalContext.current
+    val peakMode = DisplayRefreshHelper.resolvePeakMode(context)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -193,6 +197,35 @@ fun AppearanceScreen(
                                 label = { Text(bounce.label) },
                             )
                         }
+                    }
+
+                    LabeledSlider(
+                        label = "Animation Speed",
+                        valueText = "${"%.2fx".format(settings.animationSpeed)}",
+                        value = settings.animationSpeed,
+                        range = 0.7f..1.7f,
+                        onValueChange = { s -> CapsuleHub.updateSettings { it.copy(animationSpeed = s) } },
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("High Refresh Rate (${peakMode.refreshRateHz.roundToInt()} Hz)", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Locks app scrolling and active notch animations to peak panel rate.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.highRefreshRate120Hz,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(highRefreshRate120Hz = checked) }
+                            },
+                        )
                     }
 
                     Row(

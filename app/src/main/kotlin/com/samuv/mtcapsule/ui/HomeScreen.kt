@@ -58,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,15 +67,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.samuv.mtcapsule.data.CapsuleHub
-import com.samuv.mtcapsule.model.CapsuleDisplayState
 import com.samuv.mtcapsule.model.CapsuleSettings
 import com.samuv.mtcapsule.model.CardKind
 import com.samuv.mtcapsule.model.CutoutMetrics
-import com.samuv.mtcapsule.model.DynamicCard
 import com.samuv.mtcapsule.model.EventKind
 import com.samuv.mtcapsule.model.ServiceStatus
-import com.samuv.mtcapsule.model.TransientEvent
 import com.samuv.mtcapsule.overlay.DynamicCapsuleOverlay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -83,10 +82,6 @@ fun HomeScreen(
     innerPadding: PaddingValues,
     settings: CapsuleSettings,
     status: ServiceStatus,
-    displayState: CapsuleDisplayState,
-    activeCard: DynamicCard?,
-    orderedCards: List<DynamicCard>,
-    transientEvent: TransientEvent?,
     cutoutMetrics: CutoutMetrics,
 ) {
     val context = LocalContext.current
@@ -190,123 +185,10 @@ fun HomeScreen(
         }
 
         item(key = "live_preview", contentType = "preview") {
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Interactive Preview (${displayState.name.lowercase()})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (orderedCards.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { CapsuleHub.clearDemoCards() },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                                Icon(Icons.Rounded.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text("Clear")
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF16181F))
-                            .padding(vertical = 18.dp, horizontal = 8.dp),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        DynamicCapsuleOverlay(
-                            settings = settings,
-                            displayState = displayState,
-                            activeCard = activeCard,
-                            orderedCards = orderedCards,
-                            transientEvent = transientEvent,
-                            cutoutMetrics = cutoutMetrics,
-                        )
-                    }
-
-                    Text(
-                        text = "Tap a demo trigger (also renders live on top of your screen once Accessibility is enabled):",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.MEDIA) },
-                            label = { Text("Music") },
-                            leadingIcon = { Icon(Icons.Rounded.MusicNote, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.NOTIFICATION) },
-                            label = { Text("Message") },
-                            leadingIcon = { Icon(Icons.Rounded.NotificationsActive, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.CHARGING) },
-                            label = { Text("Charging") },
-                            leadingIcon = { Icon(Icons.Rounded.Bolt, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.PROGRESS) },
-                            label = { Text("Download") },
-                            leadingIcon = { Icon(Icons.Rounded.Download, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.TIMER) },
-                            label = { Text("Timer") },
-                            leadingIcon = { Icon(Icons.Rounded.Timer, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.NAVIGATION) },
-                            label = { Text("Maps Nav") },
-                            leadingIcon = { Icon(Icons.Rounded.Navigation, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.CALL) },
-                            label = { Text("Call") },
-                            leadingIcon = { Icon(Icons.Rounded.Call, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = { CapsuleHub.triggerDemoCard(CardKind.SLIDERS) },
-                            label = { Text("Sliders") },
-                            leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp)) },
-                        )
-                        AssistChip(
-                            onClick = {
-                                CapsuleHub.emitEvent(
-                                    kind = EventKind.BLUETOOTH,
-                                    title = "Buds Connected",
-                                    detail = "95%",
-                                    accentArgb = 0xFF42A5F5,
-                                )
-                            },
-                            label = { Text("BT Pop-up") },
-                            leadingIcon = { Icon(Icons.Rounded.Bluetooth, null, Modifier.size(16.dp)) },
-                        )
-                    }
-                }
-            }
+            LiveCapsulePreviewCard(
+                settings = settings,
+                cutoutMetrics = cutoutMetrics,
+            )
         }
 
         item(key = "permissions_header", contentType = "header") {
@@ -445,6 +327,137 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LiveCapsulePreviewCard(
+    settings: CapsuleSettings,
+    cutoutMetrics: CutoutMetrics,
+) {
+    val displayState by CapsuleHub.displayState.collectAsStateWithLifecycle()
+    val activeCard by CapsuleHub.activeCard.collectAsStateWithLifecycle()
+    val orderedCards by CapsuleHub.orderedCards.collectAsStateWithLifecycle()
+    val transientEvent by CapsuleHub.transientEvent.collectAsStateWithLifecycle()
+
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Interactive Preview (${displayState.name.lowercase()})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (orderedCards.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { CapsuleHub.clearDemoCards() },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Rounded.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Clear")
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF16181F))
+                    .padding(vertical = 18.dp, horizontal = 8.dp),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                DynamicCapsuleOverlay(
+                    settings = settings,
+                    displayState = displayState,
+                    activeCard = activeCard,
+                    orderedCards = orderedCards,
+                    transientEvent = transientEvent,
+                    cutoutMetrics = cutoutMetrics,
+                    animationsActive = !settings.reducedMotionMode,
+                )
+            }
+
+            Text(
+                text = "Tap a demo trigger (also renders live on top of your screen once Accessibility is enabled):",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.MEDIA) },
+                    label = { Text("Music") },
+                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.NOTIFICATION) },
+                    label = { Text("Message") },
+                    leadingIcon = { Icon(Icons.Rounded.NotificationsActive, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.CHARGING) },
+                    label = { Text("Charging") },
+                    leadingIcon = { Icon(Icons.Rounded.Bolt, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.PROGRESS) },
+                    label = { Text("Download") },
+                    leadingIcon = { Icon(Icons.Rounded.Download, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.TIMER) },
+                    label = { Text("Timer") },
+                    leadingIcon = { Icon(Icons.Rounded.Timer, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.NAVIGATION) },
+                    label = { Text("Maps Nav") },
+                    leadingIcon = { Icon(Icons.Rounded.Navigation, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.CALL) },
+                    label = { Text("Call") },
+                    leadingIcon = { Icon(Icons.Rounded.Call, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = { CapsuleHub.triggerDemoCard(CardKind.SLIDERS) },
+                    label = { Text("Sliders") },
+                    leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp)) },
+                )
+                AssistChip(
+                    onClick = {
+                        CapsuleHub.emitEvent(
+                            kind = EventKind.BLUETOOTH,
+                            title = "Buds Connected",
+                            detail = "95%",
+                            accentArgb = 0xFF42A5F5,
+                        )
+                    },
+                    label = { Text("BT Pop-up") },
+                    leadingIcon = { Icon(Icons.Rounded.Bluetooth, null, Modifier.size(16.dp)) },
+                )
             }
         }
     }

@@ -7,8 +7,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.setViewTreeLifecycleOwner
@@ -21,18 +25,21 @@ import com.samuv.mtcapsule.model.CapsuleSettings
 import com.samuv.mtcapsule.model.CollapsedStyle
 import com.samuv.mtcapsule.model.CutoutMetrics
 import com.samuv.mtcapsule.ui.theme.MTCapsuleTheme
+import com.samuv.mtcapsule.util.DisplayRefreshHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Manages the WindowManager TYPE_ACCESSIBILITY_OVERLAY hosting the Compose Dynamic Island,
- * diffing LayoutParams to avoid redundant IPC calls and dynamically toggling focusability for inline reply.
+ * Manages the WindowManager TYPE_ACCESSIBILITY_OVERLAY hosting the Compose Dynamic Island.
+ * Uses fixed per-state surface bounds with delayed shrink so 120 Hz spring animations run
+ * strictly on GPU RenderThread without per-frame WindowManager relayouts.
  */
 class CapsuleOverlayController(private val context: Context) {
 
@@ -43,9 +50,13 @@ class CapsuleOverlayController(private val context: Context) {
     private var lifecycleOwner: CapsuleOverlayLifecycleOwner? = null
     private var lastX = Int.MIN_VALUE
     private var lastY = Int.MIN_VALUE
+    private var lastW = Int.MIN_VALUE
+    private var lastH = Int.MIN_VALUE
     private var lastFlags = Int.MIN_VALUE
+    private var lastModeId = Int.MIN_VALUE
     private var lastVisible = true
     private var observerJob: Job? = null
+    private var shrinkJob: Job? = null
 
     fun attach() {
         if (rootContainer != null) return
@@ -88,32 +99,41 @@ class CapsuleOverlayController(private val context: Context) {
                         themeMode = settings.themeMode,
                         dynamicColor = settings.useMonetColors,
                     ) {
-                        DynamicCapsuleOverlay(
-                            settings = settings,
-                            displayState = displayState,
-                            activeCard = activeCard,
-                            orderedCards = orderedCards,
-                            transientEvent = transientEvent,
-                            cutoutMetrics = cutout,
-                            animationsActive = isScreenOn && !settings.reducedMotionMode,
-                            maskSensitiveContent = settings.hideMessageContentOnLockScreen && isLocked,
-                        )
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            DynamicCapsuleOverlay(
+                                settings = settings,
+                                displayState = displayState,
+                                activeCard = activeCard,
+                                orderedCards = orderedCards,
+                                transientEvent = transientEvent,
+                                cutoutMetrics = cutout,
+                                animationsActive = isScreenOn && !settings.reducedMotionMode,
+                                maskSensitiveContent = settings.hideMessageContentOnLockScreen && isLocked,
+                            )
+                        }
                     }
                 }
             }
         }
         container.addView(composeView)
 
-        val params = createLayoutParams(
-            CapsuleHub.settings.value,
-            CapsuleHub.displayState.value,
-            CapsuleHub.cutoutMetrics.value,
-            CapsuleHub.isOverlayHidden.value,
-            CapsuleHub.overlayInputFocused.value,
+        val initialSpec = OverlayLayoutSpec(
+            settings = CapsuleHub.settings.value,
+            state = CapsuleHub.displayState.value,
+            cutout = CapsuleHub.cutoutMetrics.value,
+            hidden = CapsuleHub.isOverlayHidden.value,
+            inputFocused = CapsuleHub.overlayInputFocused.value,
         )
+        val params = createLayoutParams(initialSpec, forceMinBounds = null)
         lastX = params.x
         lastY = params.y
+        lastW = params.width
+        lastH = params.height
         lastFlags = params.flags
+        lastModeId = params.preferredDisplayModeId
         rootContainer = container
 
         runCatching {
@@ -164,6 +184,8 @@ class CapsuleOverlayController(private val context: Context) {
     }
 
     fun detach() {
+        shrinkJob?.cancel()
+        shrinkJob = null
         observerJob?.cancel()
         observerJob = null
         rootContainer?.let { view ->
@@ -183,31 +205,58 @@ class CapsuleOverlayController(private val context: Context) {
             view.visibility = if (shouldBeVisible) View.VISIBLE else View.GONE
         }
 
-        val updated = createLayoutParams(
-            spec.settings,
-            spec.state,
-            spec.cutout,
-            spec.hidden,
-            spec.inputFocused,
-        )
-        if (updated.x == lastX && updated.y == lastY && updated.flags == lastFlags) {
+        val targetParams = createLayoutParams(spec, forceMinBounds = null)
+        val isShrinking = (targetParams.width < lastW || targetParams.height < lastH) &&
+            lastW > 0 && lastH > 0
+
+        if (isShrinking) {
+            // Keep the larger surface while the spring shrink settles at 120 Hz so the card isn't clipped.
+            val heldParams = createLayoutParams(spec, forceMinBounds = Pair(lastW, lastH))
+            applyParamsIfChanged(view, heldParams)
+            shrinkJob?.cancel()
+            shrinkJob = scope.launch {
+                val delayMs = (360f / spec.settings.animationSpeed.coerceIn(0.6f, 1.8f)).toLong()
+                delay(delayMs)
+                val finalParams = createLayoutParams(spec, forceMinBounds = null)
+                applyParamsIfChanged(view, finalParams)
+            }
+        } else {
+            shrinkJob?.cancel()
+            applyParamsIfChanged(view, targetParams)
+        }
+    }
+
+    private fun applyParamsIfChanged(view: View, updated: WindowManager.LayoutParams) {
+        if (updated.x == lastX &&
+            updated.y == lastY &&
+            updated.width == lastW &&
+            updated.height == lastH &&
+            updated.flags == lastFlags &&
+            updated.preferredDisplayModeId == lastModeId
+        ) {
             return
         }
         lastX = updated.x
         lastY = updated.y
+        lastW = updated.width
+        lastH = updated.height
         lastFlags = updated.flags
+        lastModeId = updated.preferredDisplayModeId
         runCatching {
             windowManager?.updateViewLayout(view, updated)
         }
     }
 
     private fun createLayoutParams(
-        settings: CapsuleSettings,
-        state: CapsuleDisplayState,
-        cutout: CutoutMetrics,
-        hidden: Boolean,
-        inputFocused: Boolean,
+        spec: OverlayLayoutSpec,
+        forceMinBounds: Pair<Int, Int>?,
     ): WindowManager.LayoutParams {
+        val settings = spec.settings
+        val state = spec.state
+        val cutout = spec.cutout
+        val hidden = spec.hidden
+        val inputFocused = spec.inputFocused
+
         val isInteractive = !hidden && settings.capsuleEnabled &&
             (state != CapsuleDisplayState.COLLAPSED || settings.collapsedStyle != CollapsedStyle.NONE)
 
@@ -233,9 +282,35 @@ class CapsuleOverlayController(private val context: Context) {
             CapsuleMode.INDEPENDENT -> dpToPx(settings.offsetYDp + 34f)
         }
 
+        val (targetW, targetH) = when (state) {
+            CapsuleDisplayState.COLLAPSED -> {
+                if (settings.collapsedStyle == CollapsedStyle.NONE) {
+                    2 to 2
+                } else {
+                    val w = (cutout.widthPx.coerceIn(dpToPx(26f), dpToPx(46f)) + dpToPx(16f))
+                    val h = (cutout.heightPx.coerceIn(dpToPx(26f), dpToPx(40f)) + dpToPx(12f))
+                    w to h
+                }
+            }
+            CapsuleDisplayState.MINI -> {
+                val sideBubbleSpace = if (settings.showSideBubbles) dpToPx(settings.miniHeightDp + 12f) else 0
+                val w = dpToPx(settings.miniWidthDp + 24f) + sideBubbleSpace
+                val h = dpToPx(settings.miniHeightDp + 20f)
+                w to h
+            }
+            CapsuleDisplayState.EXPANDED -> {
+                val w = dpToPx(settings.expandedWidthDp + 28f)
+                val h = dpToPx(250f)
+                w to h
+            }
+        }
+
+        val finalW = forceMinBounds?.first?.coerceAtLeast(targetW) ?: targetW
+        val finalH = forceMinBounds?.second?.coerceAtLeast(targetH) ?: targetH
+
         return WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            finalW,
+            finalH,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT,
@@ -245,6 +320,10 @@ class CapsuleOverlayController(private val context: Context) {
             y = yPx
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            val boostHz = settings.highRefreshRate120Hz &&
+                !hidden &&
+                (state != CapsuleDisplayState.COLLAPSED || forceMinBounds != null)
+            DisplayRefreshHelper.applyToOverlayParams(context, this, boostHz)
         }
     }
 

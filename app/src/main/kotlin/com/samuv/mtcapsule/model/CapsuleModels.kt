@@ -137,6 +137,7 @@ data class CapsuleSettings(
     val rotateAlbumCover: Boolean = true,
     val neonBorderEnabled: Boolean = true,
     val reducedMotionMode: Boolean = false,
+    val highRefreshRate120Hz: Boolean = true,
     val keepPausedMediaMinutes: Int = 5,
     val hiddenAppPackages: Set<String> = emptySet(),
     val mutedNotificationPackages: Set<String> = emptySet(),

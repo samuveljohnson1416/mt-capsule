@@ -17,7 +17,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -76,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -85,7 +85,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
@@ -120,7 +120,6 @@ import com.samuv.mtcapsule.model.TransientEvent
 import com.samuv.mtcapsule.util.AppIconCache
 import kotlinx.coroutines.delay
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 @Composable
 fun DynamicCapsuleOverlay(
@@ -188,12 +187,12 @@ fun DynamicCapsuleOverlay(
     val targetWidthPx = remember(targetWidthDp, density) { with(density) { targetWidthDp.roundToPx() } }
     val targetHeightPx = remember(targetHeightDp, density) { with(density) { targetHeightDp.roundToPx() } }
 
-    val animatedWidthPx by animateIntAsState(
+    val animatedWidthPxState = animateIntAsState(
         targetValue = targetWidthPx,
         animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
         label = "capsuleWidthPx",
     )
-    val animatedHeightPx by animateIntAsState(
+    val animatedHeightPxState = animateIntAsState(
         targetValue = targetHeightPx,
         animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
         label = "capsuleHeightPx",
@@ -209,18 +208,10 @@ fun DynamicCapsuleOverlay(
         alpha = if (displayState == CapsuleDisplayState.COLLAPSED) settings.collapsedAlpha else 0.98f,
     )
 
-    val neonSweep = if (animationsActive && settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED) {
-        val transition = rememberInfiniteTransition(label = "neonSweep")
-        val shift by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
-            label = "neonPhase",
-        )
-        shift
-    } else {
-        0f
-    }
+    // Keep infinite animation state wrapped in State<Float> and read strictly in Draw phase (zero recompositions)
+    val neonPhaseState = rememberNeonPhaseState(
+        enabled = animationsActive && settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED,
+    )
 
     val sideBubbleCard = remember(orderedCards, activeCard, settings.showSideBubbles, displayState) {
         if (settings.showSideBubbles && displayState == CapsuleDisplayState.MINI && orderedCards.size > 1) {
@@ -247,8 +238,8 @@ fun DynamicCapsuleOverlay(
         Surface(
             modifier = Modifier
                 .layout { measurable, constraints ->
-                    val w = animatedWidthPx.coerceAtLeast(1)
-                    val h = animatedHeightPx.coerceAtLeast(1)
+                    val w = animatedWidthPxState.value.coerceAtLeast(1)
+                    val h = animatedHeightPxState.value.coerceAtLeast(1)
                     val placeable = measurable.measure(
                         constraints.copy(minWidth = w, maxWidth = w, minHeight = h, maxHeight = h),
                     )
@@ -257,7 +248,8 @@ fun DynamicCapsuleOverlay(
                     }
                 }
                 .clip(RoundedCornerShape(targetRadiusDp))
-                .drawWithCache {
+                .drawWithContent {
+                    drawContent()
                     val strokePx = if (displayState == CapsuleDisplayState.COLLAPSED) {
                         settings.collapsedBorderDp.dp.toPx()
                     } else if (settings.neonBorderEnabled) {
@@ -266,6 +258,7 @@ fun DynamicCapsuleOverlay(
                         1.dp.toPx()
                     }
                     val rPx = targetRadiusDp.toPx()
+                    val sweep = neonPhaseState.value
                     val brush = if (settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED) {
                         Brush.horizontalGradient(
                             colors = listOf(
@@ -273,8 +266,8 @@ fun DynamicCapsuleOverlay(
                                 Color.White.copy(alpha = 0.35f),
                                 accentColor.copy(alpha = 0.7f),
                             ),
-                            startX = -size.width * 0.5f + size.width * neonSweep,
-                            endX = size.width * 0.8f + size.width * neonSweep,
+                            startX = -size.width * 0.5f + size.width * sweep,
+                            endX = size.width * 0.8f + size.width * sweep,
                         )
                     } else {
                         Brush.linearGradient(
@@ -284,14 +277,11 @@ fun DynamicCapsuleOverlay(
                             ),
                         )
                     }
-                    onDrawWithContent {
-                        drawContent()
-                        drawRoundRect(
-                            brush = brush,
-                            cornerRadius = CornerRadius(rPx, rPx),
-                            style = Stroke(width = strokePx),
-                        )
-                    }
+                    drawRoundRect(
+                        brush = brush,
+                        cornerRadius = CornerRadius(rPx, rPx),
+                        style = Stroke(width = strokePx),
+                    )
                 }
                 .pointerInput(displayState, settings.gestureBindings) {
                     detectTapGestures(
@@ -345,11 +335,11 @@ fun DynamicCapsuleOverlay(
             shape = RoundedCornerShape(targetRadiusDp),
             color = capsuleBg,
             contentColor = Color.White,
-            shadowElevation = if (displayState == CapsuleDisplayState.EXPANDED) 14.dp else 4.dp,
+            shadowElevation = 0.dp,
         ) {
             AnimatedContent(
                 targetState = displayState,
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
                 label = "capsuleStateContent",
             ) { state ->
                 when (state) {
@@ -389,7 +379,7 @@ fun DynamicCapsuleOverlay(
                 shape = CircleShape,
                 color = Color(0xFF0E0E12),
                 contentColor = Color.White,
-                shadowElevation = 4.dp,
+                shadowElevation = 0.dp,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -402,6 +392,20 @@ fun DynamicCapsuleOverlay(
             }
         }
     }
+}
+
+@Composable
+private fun rememberNeonPhaseState(enabled: Boolean): State<Float> {
+    if (!enabled) {
+        return remember { mutableFloatStateOf(0f) }
+    }
+    val transition = rememberInfiniteTransition(label = "neonSweep")
+    return transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
+        label = "neonPhase",
+    )
 }
 
 @Composable
@@ -438,7 +442,6 @@ private fun MiniContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Left slot
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
@@ -464,8 +467,7 @@ private fun MiniContent(
             } else {
                 when (activeCard) {
                     is DynamicCard.MediaCard -> {
-                        val spinning = animationsActive && rotateCover && activeCard.isPlaying
-                        val spinAngle = rememberVinylAngle(spinning)
+                        val spinAngleState = rememberVinylAngleState(animationsActive && rotateCover && activeCard.isPlaying)
                         val art = activeCard.albumArt
                         if (art != null) {
                             Image(
@@ -474,7 +476,7 @@ private fun MiniContent(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(20.dp)
-                                    .graphicsLayer { rotationZ = spinAngle }
+                                    .graphicsLayer { rotationZ = spinAngleState.value }
                                     .clip(CircleShape),
                             )
                         } else {
@@ -577,10 +579,8 @@ private fun MiniContent(
             }
         }
 
-        // Camera cutout bridge space
         Spacer(modifier = Modifier.width(cutoutWidthDp))
 
-        // Right slot
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterEnd,
@@ -679,7 +679,6 @@ private fun ExpandedContent(
             null -> Text("No active card", color = Color.White.copy(alpha = 0.7f))
         }
 
-        // Bottom quick-switcher pill row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -725,7 +724,7 @@ private fun ExpandedMediaCard(
     animationsActive: Boolean,
     rotateCover: Boolean,
 ) {
-    val spinAngle = rememberVinylAngle(animationsActive && rotateCover && card.isPlaying)
+    val spinAngleState = rememberVinylAngleState(animationsActive && rotateCover && card.isPlaying)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -739,7 +738,7 @@ private fun ExpandedMediaCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(54.dp)
-                        .graphicsLayer { rotationZ = spinAngle }
+                        .graphicsLayer { rotationZ = spinAngleState.value }
                         .clip(if (rotateCover) CircleShape else RoundedCornerShape(14.dp))
                         .clickable { CapsuleHub.launchApp(card.packageName) },
                 )
@@ -1391,16 +1390,17 @@ private fun MiniActionPill(
 }
 
 @Composable
-private fun rememberVinylAngle(spinning: Boolean): Float {
-    if (!spinning) return 0f
+private fun rememberVinylAngleState(spinning: Boolean): State<Float> {
+    if (!spinning) {
+        return remember { mutableFloatStateOf(0f) }
+    }
     val transition = rememberInfiniteTransition(label = "vinyl")
-    val angle by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
         label = "vinylAngle",
     )
-    return angle
 }
 
 @Composable
@@ -1425,19 +1425,19 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
     }
 
     val transition = rememberInfiniteTransition(label = "eq")
-    val b1 by transition.animateFloat(
+    val b1 = transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b1",
     )
-    val b2 by transition.animateFloat(
+    val b2 = transition.animateFloat(
         initialValue = 0.9f,
         targetValue = 0.3f,
         animationSpec = infiniteRepeatable(tween(340, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b2",
     )
-    val b3 by transition.animateFloat(
+    val b3 = transition.animateFloat(
         initialValue = 0.45f,
         targetValue = 0.95f,
         animationSpec = infiniteRepeatable(tween(500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
@@ -1449,12 +1449,12 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.height(14.dp),
     ) {
-        listOf(b1, b2, b3).forEach { frac ->
+        listOf(b1, b2, b3).forEach { barState ->
             Box(
                 modifier = Modifier
                     .width(3.dp)
                     .height(14.dp)
-                    .graphicsLayer { scaleY = frac }
+                    .graphicsLayer { scaleY = barState.value }
                     .clip(CircleShape)
                     .background(color),
             )

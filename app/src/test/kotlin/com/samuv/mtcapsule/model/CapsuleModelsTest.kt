@@ -40,6 +40,7 @@ class CapsuleModelsTest {
         assertTrue(CardKind.NAVIGATION in defaults.enabledDynamicCards)
         assertTrue(CardKind.NOTIFICATION in defaults.enabledDynamicCards)
         assertTrue(CardKind.CHARGING in defaults.enabledDynamicCards)
+        assertTrue(defaults.highRefreshRate120Hz)
         assertEquals(GestureAction.OPEN_ACTIVE_CARD, defaults.gestureBindings[GestureType.TAP])
         assertEquals(GestureAction.MEDIA_PLAY_PAUSE, defaults.gestureBindings[GestureType.DOUBLE_TAP])
         assertEquals(GestureAction.OPEN_NOTIFICATIONS, defaults.gestureBindings[GestureType.SWIPE_DOWN])
