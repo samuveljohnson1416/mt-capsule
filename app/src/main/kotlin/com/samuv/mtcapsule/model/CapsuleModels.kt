@@ -22,16 +22,16 @@ enum class CapsuleMode(val label: String, val description: String) {
 }
 
 enum class CollapsedStyle(val label: String) {
-    NONE("Hidden"),
+    NONE("Seamless (iPhone Idle)"),
     DOT("Subtle Dot"),
-    CAMERA_RING("Camera Ring"),
+    CAMERA_RING("Futuristic Ring"),
 }
 
 enum class BounceIntensity(val label: String, val dampingRatio: Float) {
-    NONE("None", 1.0f),
-    NORMAL("Normal", 0.78f),
-    HIGH("High", 0.62f),
-    MAX("Max", 0.48f),
+    NONE("Crisp", 1.0f),
+    NORMAL("iOS Smooth", 0.80f),
+    HIGH("Dynamic Bounce", 0.68f),
+    MAX("Elastic", 0.56f),
 }
 
 enum class ThemeMode(val label: String) {
@@ -114,16 +114,16 @@ data class ServiceStatus(
 data class CapsuleSettings(
     val capsuleEnabled: Boolean = true,
     val capsuleMode: CapsuleMode = CapsuleMode.PART_OF_CAMERA,
-    val collapsedStyle: CollapsedStyle = CollapsedStyle.CAMERA_RING,
-    val collapsedAlpha: Float = 0.75f,
-    val collapsedBorderDp: Float = 1.5f,
+    val collapsedStyle: CollapsedStyle = CollapsedStyle.NONE,
+    val collapsedAlpha: Float = 0.85f,
+    val collapsedBorderDp: Float = 1.0f,
     val autoDetectCutout: Boolean = true,
     val offsetXDp: Float = 0f,
-    val offsetYDp: Float = 8f,
-    val miniWidthDp: Float = 190f,
-    val miniHeightDp: Float = 34f,
-    val expandedWidthDp: Float = 352f,
-    val cornerRadiusDp: Float = 28f,
+    val offsetYDp: Float = 0f,
+    val miniWidthDp: Float = 180f,
+    val miniHeightDp: Float = 30f,
+    val expandedWidthDp: Float = 348f,
+    val cornerRadiusDp: Float = 34f,
     val bounceIntensity: BounceIntensity = BounceIntensity.HIGH,
     val animationSpeed: Float = 1.0f,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -138,6 +138,7 @@ data class CapsuleSettings(
     val neonBorderEnabled: Boolean = true,
     val reducedMotionMode: Boolean = false,
     val highRefreshRate120Hz: Boolean = true,
+    val persistentChargingPill: Boolean = false,
     val keepPausedMediaMinutes: Int = 5,
     val hiddenAppPackages: Set<String> = emptySet(),
     val mutedNotificationPackages: Set<String> = emptySet(),
@@ -304,4 +305,5 @@ data class TransientEvent(
     val title: String,
     val detail: String,
     val accentArgb: Long,
+    val progressPercent: Int? = null,
 )

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -15,6 +16,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -36,6 +39,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -85,12 +90,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -98,6 +110,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -105,11 +118,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.samuv.mtcapsule.data.CapsuleHub
 import com.samuv.mtcapsule.model.CapsuleDisplayState
+import com.samuv.mtcapsule.model.CapsuleMode
 import com.samuv.mtcapsule.model.CapsuleSettings
 import com.samuv.mtcapsule.model.CollapsedStyle
 import com.samuv.mtcapsule.model.CutoutMetrics
@@ -131,6 +147,8 @@ fun DynamicCapsuleOverlay(
     cutoutMetrics: CutoutMetrics,
     animationsActive: Boolean = true,
     maskSensitiveContent: Boolean = false,
+    isTucked: Boolean = false,
+    isOverlayWindow: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (!settings.capsuleEnabled) return
@@ -139,14 +157,17 @@ fun DynamicCapsuleOverlay(
     val density = LocalDensity.current
 
     val cutoutWidthDp = remember(cutoutMetrics, density) {
-        with(density) { cutoutMetrics.widthPx.toDp().coerceIn(26.dp, 46.dp) }
+        with(density) { cutoutMetrics.widthPx.toDp().coerceIn(32.dp, 46.dp) }
     }
-    val cutoutHeightDp = remember(cutoutMetrics, density) {
-        with(density) { cutoutMetrics.heightPx.toDp().coerceIn(26.dp, 40.dp) }
+    val hasVisibleTucked = isTucked && activeCard != null && displayState == CapsuleDisplayState.COLLAPSED
+    val effectiveCollapsedStyle = when {
+        hasVisibleTucked && settings.collapsedStyle == CollapsedStyle.NONE -> CollapsedStyle.CAMERA_RING
+        else -> settings.collapsedStyle
     }
 
     val stiffness = Spring.StiffnessMediumLow * settings.animationSpeed.coerceIn(0.6f, 1.8f)
     val damping = if (settings.reducedMotionMode) 1.0f else settings.bounceIntensity.dampingRatio
+    val reserveCameraTopGap = isOverlayWindow && settings.capsuleMode == CapsuleMode.PART_OF_CAMERA
 
     val targetWidthDp: Dp
     val targetHeightDp: Dp
@@ -154,21 +175,22 @@ fun DynamicCapsuleOverlay(
 
     when (displayState) {
         CapsuleDisplayState.COLLAPSED -> {
-            when (settings.collapsedStyle) {
+            when (effectiveCollapsedStyle) {
                 CollapsedStyle.NONE -> {
                     targetWidthDp = 1.dp
                     targetHeightDp = 1.dp
                     targetRadiusDp = 1.dp
                 }
                 CollapsedStyle.DOT -> {
-                    targetWidthDp = 10.dp
-                    targetHeightDp = 10.dp
-                    targetRadiusDp = 10.dp
+                    targetWidthDp = 12.dp
+                    targetHeightDp = 12.dp
+                    targetRadiusDp = 12.dp
                 }
                 CollapsedStyle.CAMERA_RING -> {
+                    val ringHeight = (settings.miniHeightDp - 2f).coerceIn(24f, 34f).dp
                     targetWidthDp = cutoutWidthDp + 8.dp
-                    targetHeightDp = cutoutHeightDp + 4.dp
-                    targetRadiusDp = (cutoutHeightDp + 4.dp) / 2
+                    targetHeightDp = ringHeight
+                    targetRadiusDp = ringHeight / 2f
                 }
             }
         }
@@ -178,35 +200,59 @@ fun DynamicCapsuleOverlay(
             targetRadiusDp = (settings.miniHeightDp / 2f).dp
         }
         CapsuleDisplayState.EXPANDED -> {
+            val cameraHeaderBonus = if (reserveCameraTopGap) 24.dp else 0.dp
             targetWidthDp = settings.expandedWidthDp.dp
-            targetHeightDp = expandedHeightFor(activeCard)
+            targetHeightDp = expandedHeightFor(activeCard) + cameraHeaderBonus
             targetRadiusDp = settings.cornerRadiusDp.dp
         }
     }
 
     val targetWidthPx = remember(targetWidthDp, density) { with(density) { targetWidthDp.roundToPx() } }
     val targetHeightPx = remember(targetHeightDp, density) { with(density) { targetHeightDp.roundToPx() } }
+    val targetRadiusPx = remember(targetRadiusDp, density) { with(density) { targetRadiusDp.toPx() } }
+
+    val springSpecInt = spring<Int>(dampingRatio = damping, stiffness = stiffness)
+    val springSpecFloat = spring<Float>(dampingRatio = damping, stiffness = stiffness)
 
     val animatedWidthPxState = animateIntAsState(
         targetValue = targetWidthPx,
-        animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
+        animationSpec = springSpecInt,
         label = "capsuleWidthPx",
     )
     val animatedHeightPxState = animateIntAsState(
         targetValue = targetHeightPx,
-        animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
+        animationSpec = springSpecInt,
         label = "capsuleHeightPx",
     )
+    val animatedRadiusPxState = animateFloatAsState(
+        targetValue = targetRadiusPx,
+        animationSpec = springSpecFloat,
+        label = "capsuleRadiusPx",
+    )
+    val dynamicCapsuleShape = remember(animatedRadiusPxState) {
+        object : Shape {
+            override fun createOutline(
+                size: Size,
+                layoutDirection: LayoutDirection,
+                density: Density,
+            ): Outline {
+                val r = animatedRadiusPxState.value.coerceAtMost(minOf(size.width, size.height) / 2f)
+                return Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, CornerRadius(r, r)))
+            }
+        }
+    }
 
-    if (displayState == CapsuleDisplayState.COLLAPSED && settings.collapsedStyle == CollapsedStyle.NONE) {
+    if (displayState == CapsuleDisplayState.COLLAPSED && effectiveCollapsedStyle == CollapsedStyle.NONE) {
         Box(modifier = Modifier.size(1.dp))
         return
     }
 
     val accentColor = resolveAccentColor(activeCard, transientEvent, MaterialTheme.colorScheme.primary)
-    val capsuleBg = Color(0xFF0A0A0D).copy(
-        alpha = if (displayState == CapsuleDisplayState.COLLAPSED) settings.collapsedAlpha else 0.98f,
-    )
+    val capsuleBg = if (displayState == CapsuleDisplayState.COLLAPSED) {
+        Color.Black.copy(alpha = settings.collapsedAlpha)
+    } else {
+        Color.Black
+    }
 
     // Keep infinite animation state wrapped in State<Float> and read strictly in Draw phase (zero recompositions)
     val neonPhaseState = rememberNeonPhaseState(
@@ -229,166 +275,231 @@ fun DynamicCapsuleOverlay(
 
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
+    val gapPx = remember(density) { with(density) { 8.dp.roundToPx() } }
 
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Surface(
-            modifier = Modifier
-                .layout { measurable, constraints ->
-                    val w = animatedWidthPxState.value.coerceAtLeast(1)
-                    val h = animatedHeightPxState.value.coerceAtLeast(1)
-                    val placeable = measurable.measure(
-                        constraints.copy(minWidth = w, maxWidth = w, minHeight = h, maxHeight = h),
-                    )
-                    layout(w, h) {
-                        placeable.placeRelative(0, 0)
-                    }
-                }
-                .clip(RoundedCornerShape(targetRadiusDp))
-                .drawWithContent {
-                    drawContent()
-                    val strokePx = if (displayState == CapsuleDisplayState.COLLAPSED) {
-                        settings.collapsedBorderDp.dp.toPx()
-                    } else if (settings.neonBorderEnabled) {
-                        1.5.dp.toPx()
-                    } else {
-                        1.dp.toPx()
-                    }
-                    val rPx = targetRadiusDp.toPx()
-                    val sweep = neonPhaseState.value
-                    val brush = if (settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED) {
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                accentColor.copy(alpha = 0.85f),
-                                Color.White.copy(alpha = 0.35f),
-                                accentColor.copy(alpha = 0.7f),
-                            ),
-                            startX = -size.width * 0.5f + size.width * sweep,
-                            endX = size.width * 0.8f + size.width * sweep,
+    Layout(
+        modifier = modifier.then(
+            if (isOverlayWindow) {
+                Modifier.padding(top = CapsuleOverlayController.WINDOW_TOP_PAD_DP.dp)
+            } else {
+                Modifier
+            },
+        ),
+        content = {
+            Box(
+                modifier = Modifier
+                    .layout { measurable, constraints ->
+                        val w = animatedWidthPxState.value.coerceAtLeast(1)
+                        val h = animatedHeightPxState.value.coerceAtLeast(1)
+                        val placeable = measurable.measure(
+                            constraints.copy(minWidth = w, maxWidth = w, minHeight = h, maxHeight = h),
                         )
-                    } else {
-                        Brush.linearGradient(
-                            listOf(
-                                accentColor.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.7f else 0.45f),
-                                Color.White.copy(alpha = 0.16f),
-                            ),
+                        layout(w, h) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+                    .graphicsLayer {
+                        shape = dynamicCapsuleShape
+                        clip = true
+                    }
+                    .drawBehind {
+                        drawRect(capsuleBg)
+                        if (displayState == CapsuleDisplayState.EXPANDED) {
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.16f),
+                                        Color.Transparent,
+                                    ),
+                                    center = Offset(size.width * 0.5f, size.height * 0.18f),
+                                    radius = size.width * 0.8f,
+                                ),
+                            )
+                        }
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val strokePx = if (displayState == CapsuleDisplayState.COLLAPSED) {
+                            settings.collapsedBorderDp.dp.toPx()
+                        } else if (settings.neonBorderEnabled) {
+                            1.5.dp.toPx()
+                        } else {
+                            1.dp.toPx()
+                        }
+                        val rPx = animatedRadiusPxState.value.coerceAtMost(minOf(size.width, size.height) / 2f)
+                        val sweep = neonPhaseState.value
+                        val brush = if (settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED) {
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    accentColor.copy(alpha = 0.88f),
+                                    Color.White.copy(alpha = 0.42f),
+                                    accentColor.copy(alpha = 0.72f),
+                                ),
+                                startX = -size.width * 0.4f + size.width * sweep,
+                                endX = size.width * 0.9f + size.width * sweep,
+                            )
+                        } else {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.22f else 0.19f),
+                                    accentColor.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.55f else 0.34f),
+                                ),
+                            )
+                        }
+                        drawRoundRect(
+                            brush = brush,
+                            cornerRadius = CornerRadius(rPx, rPx),
+                            style = Stroke(width = strokePx),
                         )
                     }
-                    drawRoundRect(
-                        brush = brush,
-                        cornerRadius = CornerRadius(rPx, rPx),
-                        style = Stroke(width = strokePx),
-                    )
-                }
-                .pointerInput(displayState, settings.gestureBindings) {
-                    detectTapGestures(
-                        onTap = {
-                            triggerHaptic()
-                            CapsuleHub.handleGesture(GestureType.TAP)
-                        },
-                        onDoubleTap = {
-                            triggerHaptic()
-                            CapsuleHub.handleGesture(GestureType.DOUBLE_TAP)
-                        },
-                        onLongPress = {
-                            triggerHaptic()
-                            CapsuleHub.handleGesture(GestureType.LONG_PRESS)
-                        },
-                    )
-                }
-                .pointerInput(displayState) {
-                    detectDragGestures(
-                        onDragStart = {
-                            dragX = 0f
-                            dragY = 0f
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            dragX += dragAmount.x
-                            dragY += dragAmount.y
-                        },
-                        onDragEnd = {
-                            when {
-                                dragY < -45f && displayState == CapsuleDisplayState.EXPANDED -> {
-                                    triggerHaptic()
-                                    CapsuleHub.collapse()
+                    .pointerInput(displayState, hasVisibleTucked, settings.gestureBindings) {
+                        detectTapGestures(
+                            onTap = {
+                                triggerHaptic()
+                                if (hasVisibleTucked) {
+                                    CapsuleHub.untuck()
+                                } else {
+                                    CapsuleHub.handleGesture(GestureType.TAP)
                                 }
-                                dragY > 55f && displayState != CapsuleDisplayState.EXPANDED -> {
-                                    triggerHaptic()
-                                    CapsuleHub.handleGesture(GestureType.SWIPE_DOWN)
+                            },
+                            onDoubleTap = {
+                                triggerHaptic()
+                                CapsuleHub.handleGesture(GestureType.DOUBLE_TAP)
+                            },
+                            onLongPress = {
+                                triggerHaptic()
+                                CapsuleHub.handleGesture(GestureType.LONG_PRESS)
+                            },
+                        )
+                    }
+                    .pointerInput(displayState) {
+                        detectDragGestures(
+                            onDragStart = {
+                                dragX = 0f
+                                dragY = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragX += dragAmount.x
+                                dragY += dragAmount.y
+                            },
+                            onDragEnd = {
+                                when {
+                                    dragY < -45f && displayState == CapsuleDisplayState.EXPANDED -> {
+                                        triggerHaptic()
+                                        CapsuleHub.collapse()
+                                    }
+                                    dragY < -35f && displayState == CapsuleDisplayState.MINI -> {
+                                        triggerHaptic()
+                                        CapsuleHub.tuckMiniPill()
+                                    }
+                                    dragY > 55f && displayState != CapsuleDisplayState.EXPANDED -> {
+                                        triggerHaptic()
+                                        CapsuleHub.handleGesture(GestureType.SWIPE_DOWN)
+                                    }
+                                    abs(dragX) > 55f && dragX < 0f -> {
+                                        triggerHaptic()
+                                        CapsuleHub.handleGesture(GestureType.SWIPE_LEFT)
+                                    }
+                                    abs(dragX) > 55f && dragX > 0f -> {
+                                        triggerHaptic()
+                                        CapsuleHub.handleGesture(GestureType.SWIPE_RIGHT)
+                                    }
                                 }
-                                abs(dragX) > 55f && dragX < 0f -> {
-                                    triggerHaptic()
-                                    CapsuleHub.handleGesture(GestureType.SWIPE_LEFT)
-                                }
-                                abs(dragX) > 55f && dragX > 0f -> {
-                                    triggerHaptic()
-                                    CapsuleHub.handleGesture(GestureType.SWIPE_RIGHT)
-                                }
-                            }
-                        },
-                    )
-                },
-            shape = RoundedCornerShape(targetRadiusDp),
-            color = capsuleBg,
-            contentColor = Color.White,
-            shadowElevation = 0.dp,
-        ) {
-            AnimatedContent(
-                targetState = displayState,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
-                label = "capsuleStateContent",
-            ) { state ->
-                when (state) {
-                    CapsuleDisplayState.COLLAPSED -> CollapsedContent(
-                        style = settings.collapsedStyle,
-                        accentColor = accentColor,
-                    )
-                    CapsuleDisplayState.MINI -> MiniContent(
-                        activeCard = activeCard,
-                        transientEvent = transientEvent,
-                        cutoutWidthDp = cutoutWidthDp,
-                        accentColor = accentColor,
-                        animationsActive = animationsActive,
-                        rotateCover = settings.rotateAlbumCover,
-                        maskSensitiveContent = maskSensitiveContent,
-                    )
-                    CapsuleDisplayState.EXPANDED -> ExpandedContent(
-                        card = activeCard,
-                        orderedCards = orderedCards,
-                        accentColor = accentColor,
-                        animationsActive = animationsActive,
-                        rotateCover = settings.rotateAlbumCover,
-                        maskSensitiveContent = maskSensitiveContent,
-                    )
+                            },
+                        )
+                    },
+            ) {
+                CompositionLocalProvider(LocalContentColor provides Color.White) {
+                    AnimatedContent(
+                        targetState = displayState,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+                        label = "capsuleStateContent",
+                    ) { state ->
+                        when (state) {
+                            CapsuleDisplayState.COLLAPSED -> CollapsedContent(
+                                style = effectiveCollapsedStyle,
+                                isTucked = hasVisibleTucked,
+                                accentColor = accentColor,
+                            )
+                            CapsuleDisplayState.MINI -> MiniContent(
+                                activeCard = activeCard,
+                                transientEvent = transientEvent,
+                                cutoutWidthDp = cutoutWidthDp,
+                                accentColor = accentColor,
+                                animationsActive = animationsActive,
+                                rotateCover = settings.rotateAlbumCover,
+                                maskSensitiveContent = maskSensitiveContent,
+                            )
+                            CapsuleDisplayState.EXPANDED -> ExpandedContent(
+                                card = activeCard,
+                                orderedCards = orderedCards,
+                                accentColor = accentColor,
+                                animationsActive = animationsActive,
+                                rotateCover = settings.rotateAlbumCover,
+                                maskSensitiveContent = maskSensitiveContent,
+                                reserveCameraTopGap = reserveCameraTopGap,
+                                cutoutWidthDp = cutoutWidthDp,
+                            )
+                        }
+                    }
                 }
             }
-        }
 
-        if (sideBubbleCard != null) {
-            Surface(
-                modifier = Modifier
-                    .size(settings.miniHeightDp.dp)
-                    .clickable {
-                        triggerHaptic()
-                        CapsuleHub.selectCardById(sideBubbleCard.id)
-                    },
-                shape = CircleShape,
-                color = Color(0xFF0E0E12),
-                contentColor = Color.White,
-                shadowElevation = 0.dp,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+            if (sideBubbleCard != null) {
+                val bubbleAccent = resolveAccentColor(sideBubbleCard, null, accentColor)
+                Box(
+                    modifier = Modifier
+                        .size(settings.miniHeightDp.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black)
+                        .drawWithContent {
+                            drawContent()
+                            drawCircle(
+                                brush = Brush.linearGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.22f),
+                                        bubbleAccent.copy(alpha = 0.45f),
+                                    ),
+                                ),
+                                style = Stroke(width = 1.dp.toPx()),
+                            )
+                        }
+                        .clickable {
+                            triggerHaptic()
+                            CapsuleHub.selectCardById(sideBubbleCard.id)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = iconForCard(sideBubbleCard),
                         contentDescription = sideBubbleCard.kind.title,
-                        tint = resolveAccentColor(sideBubbleCard, null, accentColor),
+                        tint = bubbleAccent,
                         modifier = Modifier.size(16.dp),
                     )
                 }
+            }
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val mainPlaceable = measurables[0].measure(loose)
+        val sidePlaceable = measurables.getOrNull(1)?.measure(loose)
+        val sideReserve = if (sidePlaceable != null) gapPx + sidePlaceable.width else 0
+        val totalWidth = if (constraints.hasBoundedWidth) {
+            maxOf(constraints.maxWidth, mainPlaceable.width + sideReserve * 2)
+        } else {
+            mainPlaceable.width + sideReserve * 2
+        }
+        val totalHeight = maxOf(mainPlaceable.height, sidePlaceable?.height ?: 0)
+        layout(totalWidth, totalHeight) {
+            val mainX = ((totalWidth - mainPlaceable.width) / 2).coerceAtLeast(0)
+            val mainY = (totalHeight - mainPlaceable.height) / 2
+            mainPlaceable.placeRelative(mainX, mainY)
+            if (sidePlaceable != null) {
+                val sideX = (mainX + mainPlaceable.width + gapPx)
+                    .coerceAtMost((totalWidth - sidePlaceable.width).coerceAtLeast(0))
+                val sideY = (totalHeight - sidePlaceable.height) / 2
+                sidePlaceable.placeRelative(sideX, sideY)
             }
         }
     }
@@ -411,17 +522,68 @@ private fun rememberNeonPhaseState(enabled: Boolean): State<Float> {
 @Composable
 private fun CollapsedContent(
     style: CollapsedStyle,
+    isTucked: Boolean,
     accentColor: Color,
 ) {
-    Box(contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.CenterEnd,
+    ) {
         if (style == CollapsedStyle.DOT) {
             Box(
                 modifier = Modifier
-                    .size(4.dp)
+                    .align(Alignment.Center)
+                    .size(5.dp)
                     .clip(CircleShape)
                     .background(accentColor),
             )
+        } else if (isTucked) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 4.dp)
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.9f)),
+            )
         }
+    }
+}
+
+@Composable
+private fun MiniProgressHalo(
+    fraction: Float,
+    color: Color,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier.size(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(20.dp)) {
+            val stroke = 2.dp.toPx()
+            drawArc(
+                color = color.copy(alpha = 0.22f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = stroke),
+            )
+            drawArc(
+                color = color,
+                startAngle = -90f,
+                sweepAngle = 360f * clamped,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(11.dp),
+        )
     }
 }
 
@@ -437,8 +599,8 @@ private fun MiniContent(
 ) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp),
+            .fillMaxSize()
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -447,19 +609,30 @@ private fun MiniContent(
             contentAlignment = Alignment.CenterStart,
         ) {
             if (transientEvent != null) {
+                val eventColor = Color(transientEvent.accentArgb)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(
-                        imageVector = iconForEvent(transientEvent.kind),
-                        contentDescription = null,
-                        tint = Color(transientEvent.accentArgb),
-                        modifier = Modifier.size(16.dp),
-                    )
+                    val pct = transientEvent.progressPercent
+                    if (pct != null) {
+                        MiniProgressHalo(
+                            fraction = pct / 100f,
+                            color = eventColor,
+                            icon = iconForEvent(transientEvent.kind),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = iconForEvent(transientEvent.kind),
+                            contentDescription = null,
+                            tint = eventColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                     Text(
                         text = transientEvent.title,
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -507,13 +680,12 @@ private fun MiniContent(
                     }
                     is DynamicCard.ChargingCard -> Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = Color(0xFF66BB6A),
-                            modifier = Modifier.size(16.dp),
+                        MiniProgressHalo(
+                            fraction = activeCard.level / 100f,
+                            color = Color(0xFF66BB6A),
+                            icon = Icons.Rounded.Bolt,
                         )
                         Text(
                             text = "${activeCard.level}%",
@@ -543,12 +715,25 @@ private fun MiniContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(15.dp),
-                        )
+                        val fraction = if (activeCard.maxProgress > 0) {
+                            activeCard.progress.toFloat() / activeCard.maxProgress.toFloat()
+                        } else {
+                            0f
+                        }
+                        if (!activeCard.indeterminate) {
+                            MiniProgressHalo(
+                                fraction = fraction,
+                                color = accentColor,
+                                icon = Icons.Rounded.Download,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                         Text(
                             text = activeCard.appName,
                             style = MaterialTheme.typography.labelSmall,
@@ -589,7 +774,9 @@ private fun MiniContent(
                 Text(
                     text = transientEvent.detail,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = transientEvent.progressPercent?.let { Color(transientEvent.accentArgb) }
+                        ?: Color.White.copy(alpha = 0.85f),
+                    fontWeight = if (transientEvent.progressPercent != null) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -620,7 +807,7 @@ private fun MiniContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                     is DynamicCard.ProgressCard -> {
-                        val pct = ((activeCard.progress.toFloat() / activeCard.maxProgress) * 100).toInt()
+                        val pct = ((activeCard.progress.toFloat() / activeCard.maxProgress.coerceAtLeast(1)) * 100).toInt()
                         Text(
                             text = if (activeCard.indeterminate) "..." else "$pct%",
                             style = MaterialTheme.typography.labelSmall,
@@ -658,13 +845,60 @@ private fun ExpandedContent(
     animationsActive: Boolean,
     rotateCover: Boolean,
     maskSensitiveContent: Boolean,
+    reserveCameraTopGap: Boolean,
+    cutoutWidthDp: Dp,
 ) {
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .fillMaxSize()
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = if (reserveCameraTopGap) 8.dp else 14.dp,
+                bottom = 14.dp,
+            ),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
+        if (reserveCameraTopGap) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = card?.kind?.title?.uppercase() ?: "DYNAMIC ISLAND",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.7.sp),
+                    color = accentColor.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(cutoutWidthDp + 10.dp))
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val idx = orderedCards.indexOfFirst { it.id == card?.id }.let { if (it >= 0) it + 1 else 1 }
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(accentColor),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (orderedCards.size > 1) "$idx/${orderedCards.size}" else "LIVE",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                        color = Color.White.copy(alpha = 0.65f),
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
         when (card) {
             is DynamicCard.MediaCard -> ExpandedMediaCard(card, accentColor, animationsActive, rotateCover)
             is DynamicCard.NavigationCard -> ExpandedNavigationCard(card)
@@ -1406,18 +1640,22 @@ private fun rememberVinylAngleState(spinning: Boolean): State<Float> {
 @Composable
 private fun EqualizerBars(isPlaying: Boolean, color: Color) {
     if (!isPlaying) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.height(14.dp),
+        Canvas(
+            modifier = Modifier
+                .width(24.dp)
+                .height(14.dp),
         ) {
-            repeat(3) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(5.dp)
-                        .clip(CircleShape)
-                        .background(color),
+            val barWidth = 2.6.dp.toPx()
+            val gap = (size.width - barWidth * 5) / 4f
+            val h = 4.5.dp.toPx()
+            val top = (size.height - h) / 2f
+            val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+            repeat(5) { idx ->
+                drawRoundRect(
+                    color = color.copy(alpha = 0.65f),
+                    topLeft = Offset(idx * (barWidth + gap), top),
+                    size = Size(barWidth, h),
+                    cornerRadius = radius,
                 )
             }
         }
@@ -1426,49 +1664,66 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
 
     val transition = rememberInfiniteTransition(label = "eq")
     val b1 = transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
+        initialValue = 0.28f,
+        targetValue = 0.96f,
         animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b1",
     )
     val b2 = transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 0.3f,
+        initialValue = 0.88f,
+        targetValue = 0.30f,
         animationSpec = infiniteRepeatable(tween(340, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b2",
     )
     val b3 = transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        initialValue = 0.42f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(470, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b3",
     )
+    val b4 = transition.animateFloat(
+        initialValue = 0.80f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(tween(380, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b4",
+    )
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.height(14.dp),
+    // Draw all 5 waveform bars strictly inside Canvas Draw phase (zero per-frame recompositions)
+    Canvas(
+        modifier = Modifier
+            .width(24.dp)
+            .height(14.dp),
     ) {
-        listOf(b1, b2, b3).forEach { barState ->
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(14.dp)
-                    .graphicsLayer { scaleY = barState.value }
-                    .clip(CircleShape)
-                    .background(color),
+        val barWidth = 2.6.dp.toPx()
+        val gap = (size.width - barWidth * 5) / 4f
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+        val levels = floatArrayOf(
+            b1.value,
+            b2.value,
+            b3.value,
+            b4.value,
+            (b1.value + b3.value) * 0.5f,
+        )
+        for (idx in levels.indices) {
+            val h = (size.height * levels[idx]).coerceAtLeast(3.dp.toPx())
+            val top = (size.height - h) / 2f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(idx * (barWidth + gap), top),
+                size = Size(barWidth, h),
+                cornerRadius = radius,
             )
         }
     }
 }
 
 private fun expandedHeightFor(card: DynamicCard?): Dp = when (card) {
-    is DynamicCard.MediaCard -> 212.dp
-    is DynamicCard.NotificationCard -> if (card.inlineReply != null) 224.dp else 178.dp
-    is DynamicCard.SlidersCard -> 196.dp
-    is DynamicCard.NavigationCard -> 168.dp
-    is DynamicCard.ProgressCard -> 162.dp
-    is DynamicCard.ShortcutsCard -> 156.dp
+    is DynamicCard.MediaCard -> 210.dp
+    is DynamicCard.NotificationCard -> if (card.inlineReply != null) 216.dp else 176.dp
+    is DynamicCard.SlidersCard -> 192.dp
+    is DynamicCard.NavigationCard -> 166.dp
+    is DynamicCard.ProgressCard -> 160.dp
+    is DynamicCard.ShortcutsCard -> 154.dp
     else -> 144.dp
 }
 

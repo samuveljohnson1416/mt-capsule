@@ -130,6 +130,13 @@ fun AppearanceScreen(
                         onValueChange = { w -> CapsuleHub.updateSettings { it.copy(miniWidthDp = w) } },
                     )
                     LabeledSlider(
+                        label = "Mini Pill Height",
+                        valueText = "${settings.miniHeightDp.roundToInt()} dp",
+                        value = settings.miniHeightDp,
+                        range = 26f..38f,
+                        onValueChange = { h -> CapsuleHub.updateSettings { it.copy(miniHeightDp = h) } },
+                    )
+                    LabeledSlider(
                         label = "Expanded Card Width",
                         valueText = "${settings.expandedWidthDp.roundToInt()} dp",
                         value = settings.expandedWidthDp,
@@ -140,7 +147,7 @@ fun AppearanceScreen(
                         label = "Corner Radius",
                         valueText = "${settings.cornerRadiusDp.roundToInt()} dp",
                         value = settings.cornerRadiusDp,
-                        range = 14f..38f,
+                        range = 14f..40f,
                         onValueChange = { r -> CapsuleHub.updateSettings { it.copy(cornerRadiusDp = r) } },
                     )
 
@@ -150,11 +157,11 @@ fun AppearanceScreen(
                                 it.copy(
                                     autoDetectCutout = true,
                                     offsetXDp = 0f,
-                                    offsetYDp = 8f,
-                                    miniWidthDp = 190f,
-                                    miniHeightDp = 34f,
-                                    expandedWidthDp = 352f,
-                                    cornerRadiusDp = 28f,
+                                    offsetYDp = 0f,
+                                    miniWidthDp = 180f,
+                                    miniHeightDp = 30f,
+                                    expandedWidthDp = 348f,
+                                    cornerRadiusDp = 34f,
                                 )
                             }
                         },

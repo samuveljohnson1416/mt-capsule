@@ -183,6 +183,26 @@ fun CardsScreen(
                             },
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Persistent charging pill", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Keep charging visible while plugged in instead of brief iPhone-style popup",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.persistentChargingPill,
+                            onCheckedChange = { checked ->
+                                CapsuleHub.updateSettings { it.copy(persistentChargingPill = checked) }
+                            },
+                        )
+                    }
                     Text("Notification auto-hide delay", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(3, 5, 10, 0).forEach { sec ->

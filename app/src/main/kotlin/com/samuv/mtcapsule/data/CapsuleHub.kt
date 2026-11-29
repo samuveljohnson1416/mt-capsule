@@ -105,6 +105,8 @@ object CapsuleHub {
     private val _pinnedOverlayCard = MutableStateFlow<DynamicCard?>(null)
     private val _selectedCardIndex = MutableStateFlow(0)
     private val _isExpanded = MutableStateFlow(false)
+    private val _isTucked = MutableStateFlow(false)
+    val isTucked: StateFlow<Boolean> = _isTucked.asStateFlow()
     private val _transientEvent = MutableStateFlow<TransientEvent?>(null)
     val transientEvent: StateFlow<TransientEvent?> = _transientEvent.asStateFlow()
 
@@ -155,11 +157,13 @@ object CapsuleHub {
         activeCard,
         _transientEvent,
         isOverlayHidden,
-    ) { expanded, card, event, hidden ->
+        _isTucked,
+    ) { expanded, card, event, hidden, tucked ->
         when {
             hidden -> CapsuleDisplayState.COLLAPSED
             expanded && card != null -> CapsuleDisplayState.EXPANDED
-            event != null || card != null -> CapsuleDisplayState.MINI
+            event != null -> CapsuleDisplayState.MINI
+            !tucked && card != null -> CapsuleDisplayState.MINI
             else -> CapsuleDisplayState.COLLAPSED
         }
     }.stateIn(scope, SharingStarted.Eagerly, CapsuleDisplayState.COLLAPSED)
@@ -185,6 +189,9 @@ object CapsuleHub {
         val updated = transform(_settings.value)
         _settings.value = updated
         store?.save(updated)
+        if (!updated.persistentChargingPill) {
+            removeCard("charging")
+        }
     }
 
     fun exportSettingsJson(): String = PreferencesStore.exportJson(_settings.value)
@@ -275,6 +282,12 @@ object CapsuleHub {
         ) {
             return
         }
+        if (card is DynamicCard.NotificationCard ||
+            card is DynamicCard.CallCard ||
+            card is DynamicCard.NavigationCard
+        ) {
+            _isTucked.value = false
+        }
         _rawCards.update { current -> current + (card.id to card) }
         if (card is DynamicCard.NotificationCard) {
             scheduleNotificationAutoHide(card.id)
@@ -312,7 +325,14 @@ object CapsuleHub {
         }
     }
 
-    fun emitEvent(kind: EventKind, title: String, detail: String, accentArgb: Long, durationMs: Long = 2600L) {
+    fun emitEvent(
+        kind: EventKind,
+        title: String,
+        detail: String,
+        accentArgb: Long,
+        durationMs: Long = 3200L,
+        progressPercent: Int? = null,
+    ) {
         val cfg = _settings.value
         if (!cfg.capsuleEnabled || kind !in cfg.enabledEvents || isOverlayHidden.value) return
         val event = TransientEvent(
@@ -320,6 +340,7 @@ object CapsuleHub {
             title = title,
             detail = detail,
             accentArgb = accentArgb,
+            progressPercent = progressPercent,
         )
         _transientEvent.value = event
         eventJob?.cancel()
@@ -331,7 +352,28 @@ object CapsuleHub {
         }
     }
 
+    fun tuckMiniPill() {
+        eventJob?.cancel()
+        eventJob = null
+        _transientEvent.value = null
+        _isExpanded.value = false
+        _overlayInputFocused.value = false
+        _pinnedOverlayCard.value = null
+        _isTucked.value = true
+    }
+
+    fun clearTransientEvent() {
+        eventJob?.cancel()
+        eventJob = null
+        _transientEvent.value = null
+    }
+
+    fun untuck() {
+        _isTucked.value = false
+    }
+
     fun expand() {
+        _isTucked.value = false
         if (activeCard.value == null) {
             openSlidersCard()
         } else {
@@ -346,6 +388,10 @@ object CapsuleHub {
     }
 
     fun toggleExpand() {
+        if (_isTucked.value && activeCard.value != null) {
+            _isTucked.value = false
+            return
+        }
         if (_isExpanded.value) collapse() else expand()
     }
 

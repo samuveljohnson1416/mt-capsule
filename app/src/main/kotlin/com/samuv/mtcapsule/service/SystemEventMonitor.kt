@@ -22,13 +22,15 @@ import com.samuv.mtcapsule.model.DynamicCard
 import com.samuv.mtcapsule.model.EventKind
 
 /**
- * Monitors charging, battery, Bluetooth ACL, Wi-Fi connectivity, sound/DND modes,
- * screen power/unlock state, and camera torch state.
+ * Monitors charging (as a sleek 3.2s transient iPhone-style alert by default, or persistent if opted in),
+ * battery, Bluetooth ACL, Wi-Fi connectivity, sound/DND modes, screen state, and torch state.
  */
 class SystemEventMonitor(private val context: Context) {
 
     private var registered = false
     private var lastChargingState: Boolean? = null
+    private var lastBatteryPct: Int = -1
+    private var fullChargeAnnounced = false
     private var lowBatteryWarned = false
     private var lastRingerMode: Int? = null
     private var lastDndState: Int? = null
@@ -49,8 +51,8 @@ class SystemEventMonitor(private val context: Context) {
             if (wifiConnected == false) {
                 CapsuleHub.emitEvent(
                     kind = EventKind.WIFI,
-                    title = "Wi-Fi Connected",
-                    detail = "Online",
+                    title = "Wi-Fi",
+                    detail = "Connected",
                     accentArgb = 0xFF4CAF50,
                 )
             }
@@ -61,7 +63,7 @@ class SystemEventMonitor(private val context: Context) {
             if (wifiConnected == true) {
                 CapsuleHub.emitEvent(
                     kind = EventKind.WIFI,
-                    title = "Wi-Fi Disconnected",
+                    title = "Wi-Fi",
                     detail = "Offline",
                     accentArgb = 0xFFEF5350,
                 )
@@ -129,29 +131,58 @@ class SystemEventMonitor(private val context: Context) {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         val pct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        lastBatteryPct = pct
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
         val chargeSource = when (plugged) {
-            BatteryManager.BATTERY_PLUGGED_AC -> "AC Charging"
-            BatteryManager.BATTERY_PLUGGED_USB -> "USB Charging"
+            BatteryManager.BATTERY_PLUGGED_AC -> "SuperDart AC"
+            BatteryManager.BATTERY_PLUGGED_USB -> "USB Power"
             BatteryManager.BATTERY_PLUGGED_WIRELESS -> "Wireless"
             else -> if (status == BatteryManager.BATTERY_STATUS_FULL) "Charged" else "Battery"
         }
         val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300)
 
+        val wasCharging = lastChargingState
+        lastChargingState = isCharging
+
         if (isCharging) {
-            CapsuleHub.upsertCard(
-                DynamicCard.ChargingCard(
-                    level = pct,
-                    isCharging = true,
-                    chargeSource = chargeSource,
-                    temperatureC = tempTenths / 10f,
-                ),
-            )
             lowBatteryWarned = false
+            if (CapsuleHub.settings.value.persistentChargingPill) {
+                CapsuleHub.upsertCard(
+                    DynamicCard.ChargingCard(
+                        level = pct,
+                        isCharging = true,
+                        chargeSource = chargeSource,
+                        temperatureC = tempTenths / 10f,
+                    ),
+                )
+            } else {
+                CapsuleHub.removeCard("charging")
+                if (wasCharging == false) {
+                    CapsuleHub.emitEvent(
+                        kind = EventKind.CHARGING,
+                        title = "Charging",
+                        detail = "$pct%",
+                        accentArgb = 0xFF34C759,
+                        durationMs = 3200L,
+                        progressPercent = pct,
+                    )
+                } else if (status == BatteryManager.BATTERY_STATUS_FULL && !fullChargeAnnounced) {
+                    fullChargeAnnounced = true
+                    CapsuleHub.emitEvent(
+                        kind = EventKind.CHARGING,
+                        title = "Charged",
+                        detail = "100%",
+                        accentArgb = 0xFF34C759,
+                        durationMs = 3200L,
+                        progressPercent = 100,
+                    )
+                }
+            }
         } else {
+            fullChargeAnnounced = false
             CapsuleHub.removeCard("charging")
             if (pct <= 15 && !lowBatteryWarned) {
                 lowBatteryWarned = true
@@ -159,23 +190,26 @@ class SystemEventMonitor(private val context: Context) {
                     kind = EventKind.LOW_BATTERY,
                     title = "Low Battery",
                     detail = "$pct%",
-                    accentArgb = 0xFFFF5252,
+                    accentArgb = 0xFFFF453A,
+                    progressPercent = pct,
                 )
             } else if (pct > 20) {
                 lowBatteryWarned = false
             }
         }
-        lastChargingState = isCharging
     }
 
     private fun handlePowerEvent(connected: Boolean) {
         if (lastChargingState == connected) return
         lastChargingState = connected
+        val pct = lastBatteryPct.takeIf { it in 0..100 }
         CapsuleHub.emitEvent(
             kind = EventKind.CHARGING,
-            title = if (connected) "Charging Started" else "Unplugged",
-            detail = if (connected) "Power connected" else "On battery",
-            accentArgb = if (connected) 0xFF66BB6A else 0xFFFFA726,
+            title = if (connected) "Charging" else "Unplugged",
+            detail = if (pct != null) "$pct%" else if (connected) "Connected" else "Battery",
+            accentArgb = if (connected) 0xFF34C759 else 0xFFFF9F0A,
+            durationMs = 3000L,
+            progressPercent = pct,
         )
     }
 
@@ -197,13 +231,13 @@ class SystemEventMonitor(private val context: Context) {
             }
         } else {
             null
-        } ?: "Bluetooth"
+        } ?: "Audio"
 
         CapsuleHub.emitEvent(
             kind = EventKind.BLUETOOTH,
-            title = if (connected) "$deviceName Connected" else "$deviceName Disconnected",
-            detail = if (connected) "Audio / BT ready" else "Disconnected",
-            accentArgb = if (connected) 0xFF42A5F5 else 0xFF90A4AE,
+            title = deviceName,
+            detail = if (connected) "Connected" else "Disconnected",
+            accentArgb = if (connected) 0xFF0A84FF else 0xFF8E8E93,
         )
     }
 
@@ -222,9 +256,9 @@ class SystemEventMonitor(private val context: Context) {
         }
         CapsuleHub.emitEvent(
             kind = EventKind.SOUND_MODE,
-            title = "Sound Mode",
-            detail = label,
-            accentArgb = 0xFFAB47BC,
+            title = label,
+            detail = "Sound",
+            accentArgb = 0xFFBF5AF2,
         )
         CapsuleHub.refreshSlidersIfVisible()
     }
@@ -240,9 +274,9 @@ class SystemEventMonitor(private val context: Context) {
         val dndOn = filter != NotificationManager.INTERRUPTION_FILTER_ALL
         CapsuleHub.emitEvent(
             kind = EventKind.DND,
-            title = if (dndOn) "DND Enabled" else "DND Off",
-            detail = if (dndOn) "Quiet mode" else "Normal alerts",
-            accentArgb = if (dndOn) 0xFF7E57C2 else 0xFF78909C,
+            title = if (dndOn) "Focus On" else "Focus Off",
+            detail = if (dndOn) "DND" else "Alerts",
+            accentArgb = if (dndOn) 0xFF5E5CE6 else 0xFF8E8E93,
         )
     }
 }

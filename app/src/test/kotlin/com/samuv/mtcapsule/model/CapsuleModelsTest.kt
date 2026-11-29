@@ -24,6 +24,8 @@ class CapsuleModelsTest {
 
     @After
     fun tearDown() {
+        CapsuleHub.clearTransientEvent()
+        CapsuleHub.untuck()
         CapsuleHub.clearDemoCards()
         CapsuleHub.removeCard("charging")
         CapsuleHub.setLandscape(false)
@@ -41,6 +43,13 @@ class CapsuleModelsTest {
         assertTrue(CardKind.NOTIFICATION in defaults.enabledDynamicCards)
         assertTrue(CardKind.CHARGING in defaults.enabledDynamicCards)
         assertTrue(defaults.highRefreshRate120Hz)
+        assertFalse(defaults.persistentChargingPill)
+        assertEquals(CollapsedStyle.NONE, defaults.collapsedStyle)
+        assertEquals(0f, defaults.offsetXDp)
+        assertEquals(0f, defaults.offsetYDp)
+        assertEquals(180f, defaults.miniWidthDp)
+        assertEquals(30f, defaults.miniHeightDp)
+        assertEquals(34f, defaults.cornerRadiusDp)
         assertEquals(GestureAction.OPEN_ACTIVE_CARD, defaults.gestureBindings[GestureType.TAP])
         assertEquals(GestureAction.MEDIA_PLAY_PAUSE, defaults.gestureBindings[GestureType.DOUBLE_TAP])
         assertEquals(GestureAction.OPEN_NOTIFICATIONS, defaults.gestureBindings[GestureType.SWIPE_DOWN])
@@ -94,5 +103,33 @@ class CapsuleModelsTest {
             ),
         )
         assertTrue(CapsuleHub.orderedCards.value.none { it.id == "muted_test" })
+    }
+
+    @Test
+    fun capsuleHub_tuckMiniPillCollapsesAndUntuckRestoresMini() {
+        CapsuleHub.triggerDemoCard(CardKind.MEDIA)
+        assertEquals(CapsuleDisplayState.MINI, CapsuleHub.displayState.value)
+
+        CapsuleHub.tuckMiniPill()
+        assertTrue(CapsuleHub.isTucked.value)
+        assertEquals(CapsuleDisplayState.COLLAPSED, CapsuleHub.displayState.value)
+
+        CapsuleHub.untuck()
+        assertFalse(CapsuleHub.isTucked.value)
+        assertEquals(CapsuleDisplayState.MINI, CapsuleHub.displayState.value)
+    }
+
+    @Test
+    fun capsuleHub_emitChargingTransientCarriesProgressPercent() {
+        CapsuleHub.emitEvent(
+            kind = EventKind.CHARGING,
+            title = "USB Charging",
+            detail = "86%",
+            accentArgb = 0xFF66BB6AL,
+            durationMs = 2500L,
+            progressPercent = 86,
+        )
+        assertEquals(86, CapsuleHub.transientEvent.value?.progressPercent)
+        assertEquals(CapsuleDisplayState.MINI, CapsuleHub.displayState.value)
     }
 }

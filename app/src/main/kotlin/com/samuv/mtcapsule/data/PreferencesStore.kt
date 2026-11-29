@@ -21,6 +21,10 @@ class PreferencesStore(context: Context) {
 
     fun load(): CapsuleSettings {
         val default = CapsuleSettings()
+        val storedVersion = prefs.getInt(KEY_SCHEMA_VERSION, 1)
+        val migrateV3 = storedVersion < 3
+        val migrateV4 = storedVersion < CURRENT_SCHEMA_VERSION
+
         val enabledCards = decodeEnumSet(prefs.getString(KEY_ENABLED_CARDS, null), default.enabledDynamicCards)
         val priorityParsed = decodeEnumList<CardKind>(prefs.getString(KEY_PRIORITY_ORDER, null))
         val priorityOrder = if (priorityParsed.isEmpty()) {
@@ -34,19 +38,23 @@ class PreferencesStore(context: Context) {
             enumValueOrDefault(saved, default.gestureBindings.getValue(type))
         }
 
-        return CapsuleSettings(
+        val loaded = CapsuleSettings(
             capsuleEnabled = prefs.getBoolean(KEY_ENABLED, default.capsuleEnabled),
             capsuleMode = enumValueOrDefault(prefs.getString(KEY_MODE, null), default.capsuleMode),
-            collapsedStyle = enumValueOrDefault(prefs.getString(KEY_COLLAPSED_STYLE, null), default.collapsedStyle),
+            collapsedStyle = if (migrateV3) {
+                default.collapsedStyle
+            } else {
+                enumValueOrDefault(prefs.getString(KEY_COLLAPSED_STYLE, null), default.collapsedStyle)
+            },
             collapsedAlpha = prefs.getFloat(KEY_COLLAPSED_ALPHA, default.collapsedAlpha),
             collapsedBorderDp = prefs.getFloat(KEY_COLLAPSED_BORDER, default.collapsedBorderDp),
             autoDetectCutout = prefs.getBoolean(KEY_AUTO_CUTOUT, default.autoDetectCutout),
-            offsetXDp = prefs.getFloat(KEY_OFFSET_X, default.offsetXDp),
-            offsetYDp = prefs.getFloat(KEY_OFFSET_Y, default.offsetYDp),
-            miniWidthDp = prefs.getFloat(KEY_MINI_WIDTH, default.miniWidthDp),
-            miniHeightDp = prefs.getFloat(KEY_MINI_HEIGHT, default.miniHeightDp),
-            expandedWidthDp = prefs.getFloat(KEY_EXPANDED_WIDTH, default.expandedWidthDp),
-            cornerRadiusDp = prefs.getFloat(KEY_CORNER_RADIUS, default.cornerRadiusDp),
+            offsetXDp = if (migrateV3) default.offsetXDp else prefs.getFloat(KEY_OFFSET_X, default.offsetXDp),
+            offsetYDp = if (migrateV3) default.offsetYDp else prefs.getFloat(KEY_OFFSET_Y, default.offsetYDp),
+            miniWidthDp = if (migrateV4) default.miniWidthDp else prefs.getFloat(KEY_MINI_WIDTH, default.miniWidthDp),
+            miniHeightDp = if (migrateV3) default.miniHeightDp else prefs.getFloat(KEY_MINI_HEIGHT, default.miniHeightDp),
+            expandedWidthDp = if (migrateV3) default.expandedWidthDp else prefs.getFloat(KEY_EXPANDED_WIDTH, default.expandedWidthDp),
+            cornerRadiusDp = if (migrateV3) default.cornerRadiusDp else prefs.getFloat(KEY_CORNER_RADIUS, default.cornerRadiusDp),
             bounceIntensity = enumValueOrDefault(prefs.getString(KEY_BOUNCE, null), default.bounceIntensity),
             animationSpeed = prefs.getFloat(KEY_ANIM_SPEED, default.animationSpeed),
             themeMode = enumValueOrDefault(prefs.getString(KEY_THEME_MODE, null), default.themeMode),
@@ -61,6 +69,11 @@ class PreferencesStore(context: Context) {
             neonBorderEnabled = prefs.getBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
             reducedMotionMode = prefs.getBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
             highRefreshRate120Hz = prefs.getBoolean(KEY_HIGH_REFRESH_120HZ, default.highRefreshRate120Hz),
+            persistentChargingPill = if (migrateV3) {
+                default.persistentChargingPill
+            } else {
+                prefs.getBoolean(KEY_PERSISTENT_CHARGING, default.persistentChargingPill)
+            },
             keepPausedMediaMinutes = prefs.getInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
             hiddenAppPackages = decodeStringSet(prefs.getString(KEY_HIDDEN_APPS, null)),
             mutedNotificationPackages = decodeStringSet(prefs.getString(KEY_MUTED_NOTIFS, null)),
@@ -70,10 +83,15 @@ class PreferencesStore(context: Context) {
             gestureBindings = gestures,
             shortcutPackages = decodeStringList(prefs.getString(KEY_SHORTCUT_PACKAGES, null)),
         )
+        if (migrateV4) {
+            save(loaded)
+        }
+        return loaded
     }
 
     fun save(settings: CapsuleSettings) {
         prefs.edit {
+            putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
             putBoolean(KEY_ENABLED, settings.capsuleEnabled)
             putString(KEY_MODE, settings.capsuleMode.name)
             putString(KEY_COLLAPSED_STYLE, settings.collapsedStyle.name)
@@ -100,6 +118,7 @@ class PreferencesStore(context: Context) {
             putBoolean(KEY_NEON_BORDER, settings.neonBorderEnabled)
             putBoolean(KEY_REDUCED_MOTION, settings.reducedMotionMode)
             putBoolean(KEY_HIGH_REFRESH_120HZ, settings.highRefreshRate120Hz)
+            putBoolean(KEY_PERSISTENT_CHARGING, settings.persistentChargingPill)
             putInt(KEY_KEEP_PAUSED_MIN, settings.keepPausedMediaMinutes)
             putString(KEY_HIDDEN_APPS, settings.hiddenAppPackages.joinToString(","))
             putString(KEY_MUTED_NOTIFS, settings.mutedNotificationPackages.joinToString(","))
@@ -143,6 +162,7 @@ class PreferencesStore(context: Context) {
             root.put(KEY_NEON_BORDER, settings.neonBorderEnabled)
             root.put(KEY_REDUCED_MOTION, settings.reducedMotionMode)
             root.put(KEY_HIGH_REFRESH_120HZ, settings.highRefreshRate120Hz)
+            root.put(KEY_PERSISTENT_CHARGING, settings.persistentChargingPill)
             root.put(KEY_KEEP_PAUSED_MIN, settings.keepPausedMediaMinutes)
             root.put(KEY_HIDDEN_APPS, JSONArray(settings.hiddenAppPackages.toList()))
             root.put(KEY_MUTED_NOTIFS, JSONArray(settings.mutedNotificationPackages.toList()))
@@ -193,6 +213,7 @@ class PreferencesStore(context: Context) {
                 neonBorderEnabled = obj.optBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
                 reducedMotionMode = obj.optBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
                 highRefreshRate120Hz = obj.optBoolean(KEY_HIGH_REFRESH_120HZ, default.highRefreshRate120Hz),
+                persistentChargingPill = obj.optBoolean(KEY_PERSISTENT_CHARGING, default.persistentChargingPill),
                 keepPausedMediaMinutes = obj.optInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
                 hiddenAppPackages = jsonStringList(obj.optJSONArray(KEY_HIDDEN_APPS)).toSet(),
                 mutedNotificationPackages = jsonStringList(obj.optJSONArray(KEY_MUTED_NOTIFS)).toSet(),
@@ -229,7 +250,9 @@ class PreferencesStore(context: Context) {
             }
         }
 
+        const val CURRENT_SCHEMA_VERSION = 4
         const val PREFS_NAME = "mt_capsule_settings"
+        const val KEY_SCHEMA_VERSION = "schema_version"
         const val KEY_ENABLED = "capsule_enabled"
         const val KEY_MODE = "capsule_mode"
         const val KEY_COLLAPSED_STYLE = "collapsed_style"
@@ -256,6 +279,7 @@ class PreferencesStore(context: Context) {
         const val KEY_NEON_BORDER = "neon_border"
         const val KEY_REDUCED_MOTION = "reduced_motion"
         const val KEY_HIGH_REFRESH_120HZ = "high_refresh_120hz"
+        const val KEY_PERSISTENT_CHARGING = "persistent_charging_pill"
         const val KEY_KEEP_PAUSED_MIN = "keep_paused_min"
         const val KEY_HIDDEN_APPS = "hidden_apps"
         const val KEY_MUTED_NOTIFS = "muted_notifs"

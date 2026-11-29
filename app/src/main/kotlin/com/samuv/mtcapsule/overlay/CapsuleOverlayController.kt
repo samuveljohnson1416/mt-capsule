@@ -93,6 +93,7 @@ class CapsuleOverlayController(private val context: Context) {
                 val hidden by CapsuleHub.isOverlayHidden.collectAsState()
                 val isScreenOn by CapsuleHub.isScreenOn.collectAsState()
                 val isLocked by CapsuleHub.isDeviceLocked.collectAsState()
+                val isTucked by CapsuleHub.isTucked.collectAsState()
 
                 if (!hidden) {
                     MTCapsuleTheme(
@@ -112,6 +113,8 @@ class CapsuleOverlayController(private val context: Context) {
                                 cutoutMetrics = cutout,
                                 animationsActive = isScreenOn && !settings.reducedMotionMode,
                                 maskSensitiveContent = settings.hideMessageContentOnLockScreen && isLocked,
+                                isTucked = isTucked && activeCard != null,
+                                isOverlayWindow = true,
                             )
                         }
                     }
@@ -126,6 +129,7 @@ class CapsuleOverlayController(private val context: Context) {
             cutout = CapsuleHub.cutoutMetrics.value,
             hidden = CapsuleHub.isOverlayHidden.value,
             inputFocused = CapsuleHub.overlayInputFocused.value,
+            tuckedWithCard = CapsuleHub.isTucked.value && CapsuleHub.activeCard.value != null,
         )
         val params = createLayoutParams(initialSpec, forceMinBounds = null)
         lastX = params.x
@@ -140,15 +144,31 @@ class CapsuleOverlayController(private val context: Context) {
             windowManager?.addView(container, params)
         }
 
+        val tuckedWithCardFlow = combine(
+            CapsuleHub.isTucked,
+            CapsuleHub.activeCard,
+        ) { tucked, card ->
+            tucked && card != null
+        }
+
         observerJob = scope.launch {
             combine(
                 CapsuleHub.settings,
                 CapsuleHub.displayState,
                 CapsuleHub.cutoutMetrics,
-                CapsuleHub.isOverlayHidden,
-                CapsuleHub.overlayInputFocused,
-            ) { settings, state, cutout, hidden, inputFocused ->
-                OverlayLayoutSpec(settings, state, cutout, hidden, inputFocused)
+                combine(CapsuleHub.isOverlayHidden, CapsuleHub.overlayInputFocused) { hidden, focused ->
+                    hidden to focused
+                },
+                tuckedWithCardFlow,
+            ) { settings, state, cutout, (hidden, inputFocused), tuckedWithCard ->
+                OverlayLayoutSpec(
+                    settings = settings,
+                    state = state,
+                    cutout = cutout,
+                    hidden = hidden,
+                    inputFocused = inputFocused,
+                    tuckedWithCard = tuckedWithCard,
+                )
             }.collect { spec ->
                 updateWindowLayout(spec)
             }
@@ -256,9 +276,11 @@ class CapsuleOverlayController(private val context: Context) {
         val cutout = spec.cutout
         val hidden = spec.hidden
         val inputFocused = spec.inputFocused
+        val showCollapsedRing = state == CapsuleDisplayState.COLLAPSED &&
+            (settings.collapsedStyle != CollapsedStyle.NONE || spec.tuckedWithCard)
 
         val isInteractive = !hidden && settings.capsuleEnabled &&
-            (state != CapsuleDisplayState.COLLAPSED || settings.collapsedStyle != CollapsedStyle.NONE)
+            (state != CapsuleDisplayState.COLLAPSED || showCollapsedRing)
 
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -271,36 +293,62 @@ class CapsuleOverlayController(private val context: Context) {
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
 
+        val cameraCenterY = if (settings.autoDetectCutout && cutout.detected) {
+            if (cutout.topPx == 0 && cutout.heightPx >= dpToPx(24f)) {
+                // Punch-hole devices starting at y=0 include upper bezel margin inside DisplayCutout bounds.
+                cutout.heightPx * 0.64f
+            } else {
+                cutout.topPx + cutout.heightPx / 2f
+            }
+        } else {
+            dpToPx(20.5f).toFloat()
+        }
+
+        val topPadPx = dpToPx(WINDOW_TOP_PAD_DP)
+        val miniHeightPx = dpToPx(settings.miniHeightDp)
+        val ringHeightPx = dpToPx((settings.miniHeightDp - 2f).coerceIn(24f, 34f))
+
         val yPx = when (settings.capsuleMode) {
             CapsuleMode.PART_OF_CAMERA -> {
-                if (settings.autoDetectCutout && cutout.detected) {
-                    (cutout.topPx - dpToPx(2f)).coerceAtLeast(0)
-                } else {
-                    dpToPx(settings.offsetYDp)
-                }
+                val visualHeightPx = if (state == CapsuleDisplayState.COLLAPSED) ringHeightPx else miniHeightPx
+                val visualTopPx = (cameraCenterY - visualHeightPx / 2f + dpToPx(settings.offsetYDp))
+                    .roundToInt()
+                    .coerceAtLeast(topPadPx)
+                (visualTopPx - topPadPx).coerceAtLeast(0)
             }
-            CapsuleMode.INDEPENDENT -> dpToPx(settings.offsetYDp + 34f)
+            CapsuleMode.INDEPENDENT -> (dpToPx(38f + settings.offsetYDp) - topPadPx).coerceAtLeast(0)
+        }
+
+        val cutoutOffsetXPx = if (settings.capsuleMode == CapsuleMode.PART_OF_CAMERA &&
+            settings.autoDetectCutout &&
+            cutout.detected &&
+            cutout.screenWidthPx > 0
+        ) {
+            ((cutout.centerXFraction - 0.5f) * cutout.screenWidthPx).roundToInt()
+        } else {
+            0
         }
 
         val (targetW, targetH) = when (state) {
             CapsuleDisplayState.COLLAPSED -> {
-                if (settings.collapsedStyle == CollapsedStyle.NONE) {
+                if (!showCollapsedRing) {
                     2 to 2
                 } else {
-                    val w = (cutout.widthPx.coerceIn(dpToPx(26f), dpToPx(46f)) + dpToPx(16f))
-                    val h = (cutout.heightPx.coerceIn(dpToPx(26f), dpToPx(40f)) + dpToPx(12f))
+                    val w = (cutout.widthPx.coerceIn(dpToPx(32f), dpToPx(56f)) + dpToPx(24f))
+                    val h = ringHeightPx + dpToPx(16f)
                     w to h
                 }
             }
             CapsuleDisplayState.MINI -> {
-                val sideBubbleSpace = if (settings.showSideBubbles) dpToPx(settings.miniHeightDp + 12f) else 0
-                val w = dpToPx(settings.miniWidthDp + 24f) + sideBubbleSpace
-                val h = dpToPx(settings.miniHeightDp + 20f)
+                // Keep symmetric width on both sides so the centered main pill never shifts left for a side bubble.
+                val sideBubbleEachSide = if (settings.showSideBubbles) dpToPx(settings.miniHeightDp + 12f) else 0
+                val w = dpToPx(settings.miniWidthDp + 24f) + sideBubbleEachSide * 2
+                val h = miniHeightPx + dpToPx(20f)
                 w to h
             }
             CapsuleDisplayState.EXPANDED -> {
-                val w = dpToPx(settings.expandedWidthDp + 28f)
-                val h = dpToPx(250f)
+                val w = dpToPx(settings.expandedWidthDp + 16f)
+                val h = dpToPx(264f)
                 w to h
             }
         }
@@ -316,8 +364,10 @@ class CapsuleOverlayController(private val context: Context) {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = dpToPx(settings.offsetXDp)
+            x = cutoutOffsetXPx + dpToPx(settings.offsetXDp)
             y = yPx
+            fitInsetsTypes = 0
+            fitInsetsSides = 0
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             val boostHz = settings.highRefreshRate120Hz &&
@@ -335,5 +385,10 @@ class CapsuleOverlayController(private val context: Context) {
         val cutout: CutoutMetrics,
         val hidden: Boolean,
         val inputFocused: Boolean,
+        val tuckedWithCard: Boolean,
     )
+
+    companion object {
+        const val WINDOW_TOP_PAD_DP = 4f
+    }
 }
