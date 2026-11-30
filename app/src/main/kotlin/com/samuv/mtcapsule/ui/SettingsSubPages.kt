@@ -333,16 +333,18 @@ fun LookAndFitPage(
                             holeSizeDeltaDp = 0f,
                             offsetXDp = 0f,
                             offsetYDp = 0f,
-                            miniWidthDp = 180f,
+                            miniWidthDp = 158f,
                             miniHeightDp = 30f,
-                            expandedWidthDp = 348f,
+                            expandedWidthDp = 344f,
                             cornerRadiusDp = 38f,
                             islandTheme = IslandTheme.IPHONE_BLACK,
                             collapsedStyle = CollapsedStyle.NONE,
                             bounceIntensity = BounceIntensity.HIGH,
                             animationSpeed = 1.0f,
-                            neonBorderEnabled = true,
-                            keylineTintEnabled = true,
+                            neonBorderEnabled = false,
+                            keylineTintEnabled = false,
+                            reducedMotionMode = false,
+                            keepPausedMediaMinutes = 0,
                         )
                     }
                 }

@@ -1,6 +1,7 @@
 package com.samuv.mtcapsule.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -289,6 +291,17 @@ fun LiveIslandPreviewBanner(
                     isTucked = isTucked && activeCard != null,
                     isOverlayWindow = false,
                 )
+                if (displayState != CapsuleDisplayState.EXPANDED) {
+                    // Simulated front-facing camera aperture for accurate Idle/Compact visual check
+                    Box(
+                        modifier = Modifier
+                            .padding(top = ((settings.miniHeightDp - 16f) / 2f).coerceAtLeast(3f).dp)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF040406))
+                            .border(0.75.dp, Color(0xFF1F222A), CircleShape),
+                    )
+                }
             } else {
                 Text(
                     text = "Dynamic Island Off",

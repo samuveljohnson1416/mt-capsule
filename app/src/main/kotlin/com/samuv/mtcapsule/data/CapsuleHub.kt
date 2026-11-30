@@ -57,7 +57,9 @@ object CapsuleHub {
     private var store: PreferencesStore? = null
     private var appContext: Context? = null
     private var eventJob: Job? = null
+    private var demoAutoHideJob: Job? = null
     private val notifAutoHideJobs = mutableMapOf<String, Job>()
+    private val progressStaleJobs = mutableMapOf<String, Job>()
 
     interface MediaControlDelegate {
         fun playPause()
@@ -320,13 +322,20 @@ object CapsuleHub {
             _isTucked.value = false
         }
         _rawCards.update { current -> current + (card.id to card) }
-        if (card is DynamicCard.NotificationCard) {
-            scheduleNotificationAutoHide(card.id)
+        when (card) {
+            is DynamicCard.NotificationCard -> {
+                if (card.id != "pinned_note") {
+                    scheduleNotificationAutoHide(card.id)
+                }
+            }
+            is DynamicCard.ProgressCard -> scheduleProgressAutoHide(card)
+            else -> Unit
         }
     }
 
     fun removeCard(id: String) {
         notifAutoHideJobs.remove(id)?.cancel()
+        progressStaleJobs.remove(id)?.cancel()
         _rawCards.update { current -> current - id }
         val remaining = orderedCards.value
         if (remaining.isEmpty() && _pinnedOverlayCard.value == null) {
@@ -708,6 +717,9 @@ object CapsuleHub {
             CardKind.SLIDERS -> openSlidersCard()
             CardKind.SHORTCUTS -> openShortcutsCard()
         }
+        if (kind != CardKind.SLIDERS && kind != CardKind.SHORTCUTS && kind != CardKind.FLASHLIGHT) {
+            scheduleDemoAutoHide()
+        }
     }
 
     fun triggerThreeAtOnceDemo() {
@@ -715,9 +727,12 @@ object CapsuleHub {
         triggerDemoCard(CardKind.TIMER)
         triggerDemoCard(CardKind.NAVIGATION)
         _isTucked.value = false
+        scheduleDemoAutoHide()
     }
 
     fun clearDemoCards() {
+        demoAutoHideJob?.cancel()
+        demoAutoHideJob = null
         removeCard("demo_notif")
         removeCard("demo_nav")
         removeCard("demo_progress")
@@ -798,7 +813,44 @@ object CapsuleHub {
         if (delaySec <= 0) return
         notifAutoHideJobs[cardId] = scope.launch {
             delay(delaySec * 1000L)
+            while (_isExpanded.value && (activeCard.value?.id == cardId || _overlayInputFocused.value)) {
+                delay(1000L)
+            }
             removeCard(cardId)
+        }
+    }
+
+    private fun scheduleProgressAutoHide(card: DynamicCard.ProgressCard) {
+        progressStaleJobs.remove(card.id)?.cancel()
+        val completed = !card.indeterminate && card.progress >= card.maxProgress
+        val timeoutMs = if (completed) 2500L else 6000L
+        progressStaleJobs[card.id] = scope.launch {
+            delay(timeoutMs)
+            while (_isExpanded.value && activeCard.value?.id == card.id) {
+                delay(1000L)
+            }
+            removeCard(card.id)
+        }
+    }
+
+    private fun scheduleDemoAutoHide() {
+        demoAutoHideJob?.cancel()
+        demoAutoHideJob = scope.launch {
+            delay(9000L)
+            while (_isExpanded.value) {
+                delay(1000L)
+            }
+            removeCard("demo_notif")
+            removeCard("demo_nav")
+            removeCard("demo_progress")
+            removeCard("demo_timer")
+            removeCard("demo_call")
+            if (_rawCards.value["media"]?.let { (it as? DynamicCard.MediaCard)?.packageName == "com.example.music" } == true) {
+                removeCard("media")
+            }
+            if (!_settings.value.persistentChargingPill) {
+                removeCard("charging")
+            }
         }
     }
 

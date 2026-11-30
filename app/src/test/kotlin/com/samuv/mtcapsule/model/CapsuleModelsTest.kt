@@ -1,6 +1,7 @@
 package com.samuv.mtcapsule.model
 
 import com.samuv.mtcapsule.data.CapsuleHub
+import com.samuv.mtcapsule.overlay.CapsuleOverlayDimensions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -47,12 +48,15 @@ class CapsuleModelsTest {
         assertEquals(CollapsedStyle.NONE, defaults.collapsedStyle)
         assertEquals(0f, defaults.offsetXDp)
         assertEquals(0f, defaults.offsetYDp)
-        assertEquals(180f, defaults.miniWidthDp)
+        assertEquals(158f, defaults.miniWidthDp)
         assertEquals(30f, defaults.miniHeightDp)
         assertEquals(38f, defaults.cornerRadiusDp)
         assertEquals(IslandTheme.IPHONE_BLACK, defaults.islandTheme)
+        assertEquals(0, defaults.keepPausedMediaMinutes)
+        assertEquals(4, defaults.notificationAutoHideSec)
         assertFalse(defaults.useVinylStyle)
-        assertTrue(defaults.keylineTintEnabled)
+        assertFalse(defaults.keylineTintEnabled)
+        assertFalse(defaults.neonBorderEnabled)
         assertFalse(defaults.calibrateCutout)
         assertEquals(GestureAction.OPEN_ACTIVE_CARD, defaults.gestureBindings[GestureType.TAP])
         assertEquals(GestureAction.MEDIA_PLAY_PAUSE, defaults.gestureBindings[GestureType.DOUBLE_TAP])
@@ -171,5 +175,37 @@ class CapsuleModelsTest {
         )
         CapsuleHub.setForegroundPackage("com.spotify.music")
         assertTrue(CapsuleHub.orderedCards.value.none { it.id == "real_spotify" })
+    }
+
+    @Test
+    fun overlayDimensions_adaptsCompactWidthToCardContent() {
+        val defaults = CapsuleSettings()
+        val mediaW = CapsuleOverlayDimensions.compactWidthFor(
+            settings = defaults,
+            card = DynamicCard.MediaCard(
+                packageName = "com.spotify",
+                appName = "Spotify",
+                title = "Track",
+                artist = "Artist",
+                isPlaying = true,
+                positionMs = 0L,
+                durationMs = 1000L,
+            ),
+            transientEvent = null,
+        )
+        val notifW = CapsuleOverlayDimensions.compactWidthFor(
+            settings = defaults,
+            card = DynamicCard.NotificationCard(
+                id = "n1",
+                packageName = "com.whatsapp",
+                appName = "WhatsApp",
+                title = "Alex",
+                text = "On my way",
+                timestampMs = 1L,
+            ),
+            transientEvent = null,
+        )
+        assertTrue(mediaW <= 172f)
+        assertTrue(notifW > mediaW)
     }
 }

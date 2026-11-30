@@ -25,7 +25,8 @@ class PreferencesStore(context: Context) {
         val storedVersion = prefs.getInt(KEY_SCHEMA_VERSION, 1)
         val migrateV3 = storedVersion < 3
         val migrateV4 = storedVersion < 4
-        val migrateV5 = storedVersion < CURRENT_SCHEMA_VERSION
+        val migrateV5 = storedVersion < 5
+        val migrateV6 = storedVersion < CURRENT_SCHEMA_VERSION
 
         val enabledCards = decodeEnumSet(prefs.getString(KEY_ENABLED_CARDS, null), default.enabledDynamicCards)
         val priorityParsed = decodeEnumList<CardKind>(prefs.getString(KEY_PRIORITY_ORDER, null))
@@ -51,42 +52,42 @@ class PreferencesStore(context: Context) {
             collapsedAlpha = prefs.getFloat(KEY_COLLAPSED_ALPHA, default.collapsedAlpha),
             collapsedBorderDp = prefs.getFloat(KEY_COLLAPSED_BORDER, default.collapsedBorderDp),
             autoDetectCutout = prefs.getBoolean(KEY_AUTO_CUTOUT, default.autoDetectCutout),
-            offsetXDp = if (migrateV3) default.offsetXDp else prefs.getFloat(KEY_OFFSET_X, default.offsetXDp),
-            offsetYDp = if (migrateV3) default.offsetYDp else prefs.getFloat(KEY_OFFSET_Y, default.offsetYDp),
-            miniWidthDp = if (migrateV4) default.miniWidthDp else prefs.getFloat(KEY_MINI_WIDTH, default.miniWidthDp),
-            miniHeightDp = if (migrateV3) default.miniHeightDp else prefs.getFloat(KEY_MINI_HEIGHT, default.miniHeightDp),
-            expandedWidthDp = if (migrateV3) default.expandedWidthDp else prefs.getFloat(KEY_EXPANDED_WIDTH, default.expandedWidthDp),
+            offsetXDp = if (migrateV6) default.offsetXDp else prefs.getFloat(KEY_OFFSET_X, default.offsetXDp),
+            offsetYDp = if (migrateV6) default.offsetYDp else prefs.getFloat(KEY_OFFSET_Y, default.offsetYDp),
+            miniWidthDp = if (migrateV6) default.miniWidthDp else prefs.getFloat(KEY_MINI_WIDTH, default.miniWidthDp),
+            miniHeightDp = if (migrateV6) default.miniHeightDp else prefs.getFloat(KEY_MINI_HEIGHT, default.miniHeightDp),
+            expandedWidthDp = if (migrateV6) default.expandedWidthDp else prefs.getFloat(KEY_EXPANDED_WIDTH, default.expandedWidthDp),
             cornerRadiusDp = if (migrateV5) default.cornerRadiusDp else prefs.getFloat(KEY_CORNER_RADIUS, default.cornerRadiusDp),
-            bounceIntensity = enumValueOrDefault(prefs.getString(KEY_BOUNCE, null), default.bounceIntensity),
-            animationSpeed = prefs.getFloat(KEY_ANIM_SPEED, default.animationSpeed),
+            bounceIntensity = if (migrateV6) default.bounceIntensity else enumValueOrDefault(prefs.getString(KEY_BOUNCE, null), default.bounceIntensity),
+            animationSpeed = if (migrateV6) default.animationSpeed else prefs.getFloat(KEY_ANIM_SPEED, default.animationSpeed),
             themeMode = enumValueOrDefault(prefs.getString(KEY_THEME_MODE, null), default.themeMode),
-            islandTheme = if (migrateV5) {
+            islandTheme = if (migrateV6) {
                 default.islandTheme
             } else {
                 enumValueOrDefault(prefs.getString(KEY_ISLAND_THEME, null), default.islandTheme)
             },
             calibrateCutout = false,
-            holeSizeDeltaDp = prefs.getFloat(KEY_HOLE_DELTA, default.holeSizeDeltaDp),
+            holeSizeDeltaDp = if (migrateV6) default.holeSizeDeltaDp else prefs.getFloat(KEY_HOLE_DELTA, default.holeSizeDeltaDp),
             useMonetColors = prefs.getBoolean(KEY_MONET, default.useMonetColors),
             hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, default.hapticsEnabled),
             showSideBubbles = prefs.getBoolean(KEY_SIDE_BUBBLES, default.showSideBubbles),
-            notificationAutoHideSec = prefs.getInt(KEY_NOTIF_HIDE_SEC, default.notificationAutoHideSec),
+            notificationAutoHideSec = if (migrateV6) default.notificationAutoHideSec else prefs.getInt(KEY_NOTIF_HIDE_SEC, default.notificationAutoHideSec),
             hideInLandscape = prefs.getBoolean(KEY_HIDE_LANDSCAPE, default.hideInLandscape),
             hideOnLockScreen = prefs.getBoolean(KEY_HIDE_LOCKSCREEN, default.hideOnLockScreen),
             hideMessageContentOnLockScreen = prefs.getBoolean(KEY_HIDE_MSG_LOCK, default.hideMessageContentOnLockScreen),
             hideOwnAppActivity = prefs.getBoolean(KEY_HIDE_OWN_APP, default.hideOwnAppActivity),
             rotateAlbumCover = prefs.getBoolean(KEY_ROTATE_COVER, default.rotateAlbumCover),
             useVinylStyle = if (migrateV5) default.useVinylStyle else prefs.getBoolean(KEY_VINYL_STYLE, default.useVinylStyle),
-            neonBorderEnabled = prefs.getBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
-            keylineTintEnabled = if (migrateV5) default.keylineTintEnabled else prefs.getBoolean(KEY_KEYLINE_TINT, default.keylineTintEnabled),
-            reducedMotionMode = prefs.getBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
+            neonBorderEnabled = if (migrateV6) default.neonBorderEnabled else prefs.getBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
+            keylineTintEnabled = if (migrateV6) default.keylineTintEnabled else prefs.getBoolean(KEY_KEYLINE_TINT, default.keylineTintEnabled),
+            reducedMotionMode = if (migrateV6) default.reducedMotionMode else prefs.getBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
             highRefreshRate120Hz = prefs.getBoolean(KEY_HIGH_REFRESH_120HZ, default.highRefreshRate120Hz),
             persistentChargingPill = if (migrateV3) {
                 default.persistentChargingPill
             } else {
                 prefs.getBoolean(KEY_PERSISTENT_CHARGING, default.persistentChargingPill)
             },
-            keepPausedMediaMinutes = prefs.getInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
+            keepPausedMediaMinutes = if (migrateV6) default.keepPausedMediaMinutes else prefs.getInt(KEY_KEEP_PAUSED_MIN, default.keepPausedMediaMinutes),
             hiddenAppPackages = decodeStringSet(prefs.getString(KEY_HIDDEN_APPS, null)),
             mutedNotificationPackages = decodeStringSet(prefs.getString(KEY_MUTED_NOTIFS, null)),
             enabledDynamicCards = enabledCards,
@@ -95,7 +96,7 @@ class PreferencesStore(context: Context) {
             gestureBindings = gestures,
             shortcutPackages = decodeStringList(prefs.getString(KEY_SHORTCUT_PACKAGES, null)),
         )
-        if (migrateV5) {
+        if (migrateV6) {
             save(loaded)
         }
         return loaded
@@ -277,7 +278,7 @@ class PreferencesStore(context: Context) {
             }
         }
 
-        const val CURRENT_SCHEMA_VERSION = 5
+        const val CURRENT_SCHEMA_VERSION = 6
         const val PREFS_NAME = "mt_capsule_settings"
         const val KEY_SCHEMA_VERSION = "schema_version"
         const val KEY_ENABLED = "capsule_enabled"

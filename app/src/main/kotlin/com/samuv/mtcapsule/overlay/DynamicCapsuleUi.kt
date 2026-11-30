@@ -139,6 +139,27 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 object CapsuleOverlayDimensions {
+    fun compactWidthFor(
+        settings: CapsuleSettings,
+        card: DynamicCard?,
+        transientEvent: TransientEvent?,
+    ): Float {
+        if (transientEvent != null) {
+            return if (transientEvent.progressPercent != null) {
+                settings.miniWidthDp.coerceIn(146f, 178f)
+            } else {
+                (settings.miniWidthDp + 28f).coerceIn(176f, 224f)
+            }
+        }
+        return when (card) {
+            is DynamicCard.NotificationCard,
+            is DynamicCard.NavigationCard,
+            is DynamicCard.ProgressCard,
+            -> (settings.miniWidthDp + 36f).coerceIn(184f, 226f)
+            else -> settings.miniWidthDp.coerceIn(136f, 172f)
+        }
+    }
+
     fun expandedHeightFor(card: DynamicCard?, reserveCameraTopGap: Boolean): Float {
         val bodyDp = when (card) {
             is DynamicCard.MediaCard -> 182f
@@ -216,7 +237,17 @@ fun DynamicCapsuleOverlay(
     val density = LocalDensity.current
 
     val cutoutWidthDp = remember(cutoutMetrics, settings.holeSizeDeltaDp, density) {
-        with(density) { (cutoutMetrics.widthPx.toDp() + settings.holeSizeDeltaDp.dp).coerceIn(26.dp, 58.dp) }
+        with(density) {
+            val rawW = cutoutMetrics.widthPx
+            val rawH = cutoutMetrics.heightPx
+            // OEM punch-hole cutouts (top==0, w>=h) include bezel side margins; physical aperture is ~78% of minor dim.
+            val physicalHolePx = if (cutoutMetrics.topPx == 0 && rawW >= rawH && rawH > 0) {
+                (minOf(rawW, rawH) * 0.78f).toInt()
+            } else {
+                rawW
+            }
+            (physicalHolePx.toDp() + 5.dp + settings.holeSizeDeltaDp.dp).coerceIn(24.dp, 46.dp)
+        }
     }
     val hasVisibleTucked = isTucked && activeCard != null && displayState == CapsuleDisplayState.COLLAPSED
     val effectiveCollapsedStyle = when {
@@ -237,26 +268,26 @@ fun DynamicCapsuleOverlay(
         CapsuleDisplayState.COLLAPSED -> {
             when (effectiveCollapsedStyle) {
                 CollapsedStyle.NONE -> {
-                    targetWidthDp = 1.dp
-                    targetHeightDp = 1.dp
-                    targetRadiusDp = 1.dp
+                    targetWidthDp = cutoutWidthDp.coerceIn(22.dp, 28.dp)
+                    targetHeightDp = 22.dp
+                    targetRadiusDp = 11.dp
                 }
                 CollapsedStyle.DOT -> {
-                    targetWidthDp = 12.dp
-                    targetHeightDp = 12.dp
-                    targetRadiusDp = 12.dp
+                    targetWidthDp = 10.dp
+                    targetHeightDp = 10.dp
+                    targetRadiusDp = 10.dp
                 }
                 CollapsedStyle.CAMERA_RING -> {
-                    val ringHeight = (settings.miniHeightDp - 2f + settings.holeSizeDeltaDp)
-                        .coerceIn(18f, 42f).dp
-                    targetWidthDp = (cutoutWidthDp + 8.dp).coerceAtLeast(24.dp)
+                    val ringHeight = (settings.miniHeightDp - 4f + settings.holeSizeDeltaDp)
+                        .coerceIn(20f, 38f).dp
+                    targetWidthDp = (cutoutWidthDp + 4.dp).coerceAtLeast(24.dp)
                     targetHeightDp = ringHeight
                     targetRadiusDp = ringHeight / 2f
                 }
             }
         }
         CapsuleDisplayState.MINI -> {
-            targetWidthDp = settings.miniWidthDp.dp
+            targetWidthDp = CapsuleOverlayDimensions.compactWidthFor(settings, activeCard, transientEvent).dp
             targetHeightDp = settings.miniHeightDp.dp
             targetRadiusDp = (settings.miniHeightDp / 2f).dp
         }
@@ -291,6 +322,12 @@ fun DynamicCapsuleOverlay(
         animationSpec = springSpecFloat,
         label = "capsuleRadiusPx",
     )
+    val isInvisibleIdle = displayState == CapsuleDisplayState.COLLAPSED && effectiveCollapsedStyle == CollapsedStyle.NONE
+    val capsuleAlphaState = animateFloatAsState(
+        targetValue = if (isInvisibleIdle) 0f else 1f,
+        animationSpec = tween(durationMillis = if (isInvisibleIdle) 210 else 80),
+        label = "capsuleIdleAlpha",
+    )
     val dynamicCapsuleShape = remember(animatedRadiusPxState) {
         object : Shape {
             override fun createOutline(
@@ -304,7 +341,17 @@ fun DynamicCapsuleOverlay(
         }
     }
 
-    if (displayState == CapsuleDisplayState.COLLAPSED && effectiveCollapsedStyle == CollapsedStyle.NONE) {
+    if (isInvisibleIdle && capsuleAlphaState.value <= 0.01f && !isOverlayWindow) {
+        // Show crisp camera lens silhouette in static app preview when idle
+        Box(
+            modifier = modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color.Black),
+        )
+        return
+    }
+    if (isInvisibleIdle && capsuleAlphaState.value <= 0.01f) {
         Box(modifier = Modifier.size(1.dp))
         return
     }
@@ -369,6 +416,7 @@ fun DynamicCapsuleOverlay(
                         }
                     }
                     .graphicsLayer {
+                        alpha = capsuleAlphaState.value
                         shape = dynamicCapsuleShape
                         clip = true
                     }
@@ -392,8 +440,9 @@ fun DynamicCapsuleOverlay(
                         val strokePx = when {
                             settings.calibrateCutout && displayState == CapsuleDisplayState.COLLAPSED -> 2.dp.toPx()
                             displayState == CapsuleDisplayState.COLLAPSED -> settings.collapsedBorderDp.dp.toPx()
-                            settings.neonBorderEnabled -> 1.5.dp.toPx()
-                            else -> 1.dp.toPx()
+                            settings.neonBorderEnabled -> 1.4.dp.toPx()
+                            settings.keylineTintEnabled -> 0.9.dp.toPx()
+                            else -> 0.55.dp.toPx()
                         }
                         val rPx = animatedRadiusPxState.value.coerceAtMost(minOf(size.width, size.height) / 2f)
                         val sweep = neonPhaseState.value
@@ -782,12 +831,20 @@ private fun MiniContent(
                                     .clip(if (useVinylStyle) CircleShape else RoundedCornerShape(6.dp)),
                             )
                         } else {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(accentColor.copy(alpha = 0.24f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
                         }
                     }
                     is DynamicCard.NavigationCard -> Row(
@@ -2237,12 +2294,12 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
     if (!isPlaying) {
         Canvas(
             modifier = Modifier
-                .width(26.dp)
-                .height(14.dp),
+                .width(22.dp)
+                .height(13.dp),
         ) {
-            val barWidth = 2.4.dp.toPx()
+            val barWidth = 2.dp.toPx()
             val gap = (size.width - barWidth * 6) / 5f
-            val h = 4.5.dp.toPx()
+            val h = 4.dp.toPx()
             val top = (size.height - h) / 2f
             val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
             repeat(6) { idx ->
@@ -2292,10 +2349,10 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
     // Draw all 6 waveform bars strictly inside Canvas Draw phase (zero per-frame recompositions)
     Canvas(
         modifier = Modifier
-            .width(26.dp)
-            .height(14.dp),
+            .width(22.dp)
+            .height(13.dp),
     ) {
-        val barWidth = 2.4.dp.toPx()
+        val barWidth = 2.dp.toPx()
         val gap = (size.width - barWidth * 6) / 5f
         val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
         val levels = floatArrayOf(

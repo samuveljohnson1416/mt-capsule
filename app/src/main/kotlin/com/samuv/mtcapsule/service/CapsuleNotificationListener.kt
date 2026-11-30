@@ -44,6 +44,7 @@ class CapsuleNotificationListener : NotificationListenerService() {
     private var cachedArt: Bitmap? = null
     private var cachedAccent: Int? = null
     private val callStartTimes = mutableMapOf<String, Long>()
+    private val shownNotifSignatures = mutableMapOf<String, String>()
 
     private val mediaCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
@@ -91,7 +92,16 @@ class CapsuleNotificationListener : NotificationListenerService() {
             bindPrimaryController(mediaSessionManager?.getActiveSessions(component))
         }
         runCatching {
-            activeNotifications?.forEach { processPostedNotification(it) }
+            activeNotifications?.forEach { sbn ->
+                // On initial connect, only populate genuinely active ongoing live activities (calls, nav, active chronometers).
+                val flags = sbn.notification?.flags ?: 0
+                val cat = sbn.notification?.category
+                if (sbn.isOngoing || cat == Notification.CATEGORY_CALL || cat == Notification.CATEGORY_NAVIGATION) {
+                    if (flags and Notification.FLAG_GROUP_SUMMARY == 0) {
+                        processPostedNotification(sbn)
+                    }
+                }
+            }
         }
     }
 
@@ -120,6 +130,7 @@ class CapsuleNotificationListener : NotificationListenerService() {
         sbn ?: return
         val key = sbn.key
         callStartTimes.remove(key)
+        shownNotifSignatures.remove(key)
         CapsuleHub.removeCard("notif_$key")
         CapsuleHub.removeCard("nav_$key")
         CapsuleHub.removeCard("progress_$key")
@@ -235,6 +246,7 @@ class CapsuleNotificationListener : NotificationListenerService() {
     private fun processPostedNotification(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
         val notification = sbn.notification ?: return
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val extras = notification.extras ?: return
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -336,7 +348,10 @@ class CapsuleNotificationListener : NotificationListenerService() {
             return
         }
 
-        if (!sbn.isOngoing && (title.isNotEmpty() || text.isNotEmpty())) {
+        if (!sbn.isOngoing && (notification.flags and Notification.FLAG_NO_CLEAR == 0) && (title.isNotEmpty() || text.isNotEmpty())) {
+            val signature = "$title|$text|${sbn.postTime}"
+            if (shownNotifSignatures[key] == signature) return
+            shownNotifSignatures[key] = signature
             val replySpec = extractInlineReply(notification)
             val largeBitmap = decodeNotificationIcon(notification.getLargeIcon())
             CapsuleHub.recordLastNotification("NOTIF -> $appName: $title")

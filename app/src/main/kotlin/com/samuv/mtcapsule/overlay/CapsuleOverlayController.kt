@@ -25,6 +25,7 @@ import com.samuv.mtcapsule.model.CapsuleSettings
 import com.samuv.mtcapsule.model.CollapsedStyle
 import com.samuv.mtcapsule.model.CutoutMetrics
 import com.samuv.mtcapsule.model.DynamicCard
+import com.samuv.mtcapsule.model.TransientEvent
 import com.samuv.mtcapsule.ui.theme.MTCapsuleTheme
 import com.samuv.mtcapsule.util.DisplayRefreshHelper
 import kotlinx.coroutines.CoroutineScope
@@ -132,6 +133,7 @@ class CapsuleOverlayController(private val context: Context) {
             inputFocused = CapsuleHub.overlayInputFocused.value,
             tuckedWithCard = CapsuleHub.isTucked.value && CapsuleHub.activeCard.value != null,
             activeCard = CapsuleHub.activeCard.value,
+            transientEvent = CapsuleHub.transientEvent.value,
         )
         val params = createLayoutParams(initialSpec, forceMinBounds = null)
         lastX = params.x
@@ -146,11 +148,12 @@ class CapsuleOverlayController(private val context: Context) {
             windowManager?.addView(container, params)
         }
 
-        val tuckedAndCardFlow = combine(
+        val liveContentFlow = combine(
             CapsuleHub.isTucked,
             CapsuleHub.activeCard,
-        ) { tucked, card ->
-            tucked to card
+            CapsuleHub.transientEvent,
+        ) { tucked, card, event ->
+            Triple(tucked, card, event)
         }
 
         observerJob = scope.launch {
@@ -161,8 +164,8 @@ class CapsuleOverlayController(private val context: Context) {
                 combine(CapsuleHub.isOverlayHidden, CapsuleHub.overlayInputFocused) { hidden, focused ->
                     hidden to focused
                 },
-                tuckedAndCardFlow,
-            ) { settings, state, cutout, (hidden, inputFocused), (tucked, card) ->
+                liveContentFlow,
+            ) { settings, state, cutout, (hidden, inputFocused), (tucked, card, event) ->
                 OverlayLayoutSpec(
                     settings = settings,
                     state = state,
@@ -171,6 +174,7 @@ class CapsuleOverlayController(private val context: Context) {
                     inputFocused = inputFocused,
                     tuckedWithCard = tucked && card != null,
                     activeCard = card,
+                    transientEvent = event,
                 )
             }.collect { spec ->
                 updateWindowLayout(spec)
@@ -347,8 +351,13 @@ class CapsuleOverlayController(private val context: Context) {
             }
             CapsuleDisplayState.MINI -> {
                 // Symmetric reserve keeps the primary pill camera-centered even with +N detached bubble.
+                val compactWidthDp = CapsuleOverlayDimensions.compactWidthFor(
+                    settings = settings,
+                    card = spec.activeCard,
+                    transientEvent = spec.transientEvent,
+                )
                 val sideBubbleEachSide = if (settings.showSideBubbles) dpToPx(settings.miniHeightDp + 18f) else 0
-                val w = dpToPx(settings.miniWidthDp + 24f) + sideBubbleEachSide * 2
+                val w = dpToPx(compactWidthDp + 24f) + sideBubbleEachSide * 2
                 val h = miniHeightPx + dpToPx(24f)
                 w to h
             }
@@ -397,6 +406,7 @@ class CapsuleOverlayController(private val context: Context) {
         val inputFocused: Boolean,
         val tuckedWithCard: Boolean,
         val activeCard: DynamicCard?,
+        val transientEvent: TransientEvent?,
     )
 
     companion object {
