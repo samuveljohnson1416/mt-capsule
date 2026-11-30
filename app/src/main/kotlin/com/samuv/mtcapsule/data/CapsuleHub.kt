@@ -2,6 +2,7 @@ package com.samuv.mtcapsule.data
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
@@ -19,6 +20,7 @@ import android.text.TextUtils
 import androidx.core.content.ContextCompat
 import com.samuv.mtcapsule.model.CapsuleDisplayState
 import com.samuv.mtcapsule.model.CapsuleSettings
+import com.samuv.mtcapsule.model.CardActionButton
 import com.samuv.mtcapsule.model.CardKind
 import com.samuv.mtcapsule.model.CutoutMetrics
 import com.samuv.mtcapsule.model.DynamicCard
@@ -97,6 +99,7 @@ object CapsuleHub {
     val isLandscape: StateFlow<Boolean> = _isLandscape.asStateFlow()
 
     private val _foregroundPackage = MutableStateFlow<String?>(null)
+    val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
 
     private val _overlayInputFocused = MutableStateFlow(false)
     val overlayInputFocused: StateFlow<Boolean> = _overlayInputFocused.asStateFlow()
@@ -114,6 +117,30 @@ object CapsuleHub {
     val torchEnabled: StateFlow<Boolean> = _torchEnabled.asStateFlow()
 
     private val _notificationListenerBound = MutableStateFlow(false)
+    val notificationListenerBound: StateFlow<Boolean> = _notificationListenerBound.asStateFlow()
+
+    private val _pinnedNote = MutableStateFlow("")
+    val pinnedNote: StateFlow<String> = _pinnedNote.asStateFlow()
+
+    private val _lastNotificationLog = MutableStateFlow("None captured yet")
+    val lastNotificationLog: StateFlow<String> = _lastNotificationLog.asStateFlow()
+
+    val hiddenReason: StateFlow<String> = combine(
+        _settings,
+        _isScreenOn,
+        _isDeviceLocked,
+        _isLandscape,
+        _foregroundPackage,
+    ) { cfg, screenOn, locked, landscape, fgPkg ->
+        when {
+            !cfg.capsuleEnabled -> "Master switch is Off"
+            !screenOn -> "Screen off"
+            cfg.hideInLandscape && landscape -> "Landscape orientation"
+            cfg.hideOnLockScreen && locked -> "Lock screen"
+            fgPkg != null && fgPkg in cfg.hiddenAppPackages -> "Blocked app ($fgPkg)"
+            else -> "Visible (none)"
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, "Visible (none)")
 
     val isOverlayHidden: StateFlow<Boolean> = combine(
         _settings,
@@ -132,10 +159,14 @@ object CapsuleHub {
     val orderedCards: StateFlow<List<DynamicCard>> = combine(
         _rawCards,
         _settings,
-    ) { cards, cfg ->
+        _foregroundPackage,
+    ) { cards, cfg, fgPkg ->
         val priority = cfg.cardPriorityOrder
         cards.values
-            .filter { it.kind in cfg.enabledDynamicCards }
+            .filter { card ->
+                card.kind in cfg.enabledDynamicCards &&
+                    (!cfg.hideOwnAppActivity || fgPkg == null || cardPackageName(card) != fgPkg || card.isDemoCard())
+            }
             .sortedWith(
                 compareBy<DynamicCard> { card ->
                     val idx = priority.indexOf(card.kind)
@@ -426,11 +457,52 @@ object CapsuleHub {
 
     fun openShortcutsCard() {
         val ctx = appContext ?: return
-        val installed = discoverLauncherPackages(ctx, limit = 100).associateBy { it.packageName }
+        val installed = discoverLauncherPackages(ctx, limit = 150).associateBy { it.packageName }
         val pinned = _settings.value.shortcutPackages.mapNotNull { pkg -> installed[pkg] }
-        val apps = if (pinned.isNotEmpty()) pinned else installed.values.take(4)
+        val apps = if (pinned.isNotEmpty()) pinned else installed.values.take(6)
         _pinnedOverlayCard.value = DynamicCard.ShortcutsCard(apps = apps)
         _isExpanded.value = true
+    }
+
+    fun openStackCard() {
+        val cards = orderedCards.value
+        if (cards.isEmpty()) return
+        _pinnedOverlayCard.value = DynamicCard.StackCard(cards = cards)
+        _isExpanded.value = true
+    }
+
+    fun recordLastNotification(summary: String) {
+        _lastNotificationLog.value = summary
+    }
+
+    fun setPinnedNote(note: String) {
+        val trimmed = note.trim()
+        _pinnedNote.value = trimmed
+        if (trimmed.isEmpty()) {
+            removeCard("pinned_note")
+        } else {
+            upsertCard(
+                DynamicCard.NotificationCard(
+                    id = "pinned_note",
+                    packageName = appContext?.packageName ?: "com.samuv.mtcapsule",
+                    appName = "Pinned Note",
+                    title = "Pinned Note",
+                    text = trimmed,
+                    timestampMs = System.currentTimeMillis(),
+                    isDemo = true,
+                ),
+            )
+        }
+    }
+
+    fun performCardAction(action: CardActionButton) {
+        openPendingIntent(action.pendingIntent)
+    }
+
+    fun openPendingIntent(intent: PendingIntent?) {
+        intent ?: return
+        runCatching { intent.send() }
+        collapse()
     }
 
     fun handleGesture(gesture: GestureType) {
@@ -617,8 +689,10 @@ object CapsuleHub {
                     id = "demo_timer",
                     appName = "Clock",
                     label = "Focus Sprint",
-                    remainingText = "12:45",
+                    remainingText = "00:30",
                     isPaused = false,
+                    chronoBaseElapsedMs = safeElapsedRealtime() + 30_000L,
+                    isCountdown = true,
                 ),
             )
             CardKind.CALL -> upsertCard(
@@ -636,19 +710,28 @@ object CapsuleHub {
         }
     }
 
+    fun triggerThreeAtOnceDemo() {
+        triggerDemoCard(CardKind.MEDIA)
+        triggerDemoCard(CardKind.TIMER)
+        triggerDemoCard(CardKind.NAVIGATION)
+        _isTucked.value = false
+    }
+
     fun clearDemoCards() {
         removeCard("demo_notif")
         removeCard("demo_nav")
         removeCard("demo_progress")
         removeCard("demo_timer")
         removeCard("demo_call")
+        removeCard("pinned_note")
+        _pinnedNote.value = ""
         if (_rawCards.value["media"]?.let { (it as? DynamicCard.MediaCard)?.packageName == "com.example.music" } == true) {
             removeCard("media")
         }
         collapse()
     }
 
-    fun discoverLauncherPackages(context: Context, limit: Int = 60): List<ShortcutAppInfo> {
+    fun discoverLauncherPackages(context: Context, limit: Int = Int.MAX_VALUE): List<ShortcutAppInfo> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, 0)
@@ -665,6 +748,22 @@ object CapsuleHub {
             .sortedBy { it.label.lowercase() }
             .take(limit)
             .toList()
+    }
+
+    private fun cardPackageName(card: DynamicCard): String? = when (card) {
+        is DynamicCard.MediaCard -> card.packageName
+        is DynamicCard.NotificationCard -> card.packageName
+        is DynamicCard.NavigationCard -> card.packageName
+        is DynamicCard.ProgressCard -> card.packageName
+        is DynamicCard.CallCard -> card.packageName.ifBlank { null }
+        else -> null
+    }
+
+    private fun DynamicCard.isDemoCard(): Boolean = when (this) {
+        is DynamicCard.NotificationCard -> isDemo
+        is DynamicCard.MediaCard -> packageName == "com.example.music"
+        is DynamicCard.SlidersCard, is DynamicCard.ShortcutsCard, is DynamicCard.StackCard -> true
+        else -> id.startsWith("demo_")
     }
 
     private fun safeElapsedRealtime(): Long =

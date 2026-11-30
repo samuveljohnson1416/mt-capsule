@@ -49,7 +49,11 @@ class CapsuleModelsTest {
         assertEquals(0f, defaults.offsetYDp)
         assertEquals(180f, defaults.miniWidthDp)
         assertEquals(30f, defaults.miniHeightDp)
-        assertEquals(34f, defaults.cornerRadiusDp)
+        assertEquals(38f, defaults.cornerRadiusDp)
+        assertEquals(IslandTheme.IPHONE_BLACK, defaults.islandTheme)
+        assertFalse(defaults.useVinylStyle)
+        assertTrue(defaults.keylineTintEnabled)
+        assertFalse(defaults.calibrateCutout)
         assertEquals(GestureAction.OPEN_ACTIVE_CARD, defaults.gestureBindings[GestureType.TAP])
         assertEquals(GestureAction.MEDIA_PLAY_PAUSE, defaults.gestureBindings[GestureType.DOUBLE_TAP])
         assertEquals(GestureAction.OPEN_NOTIFICATIONS, defaults.gestureBindings[GestureType.SWIPE_DOWN])
@@ -131,5 +135,41 @@ class CapsuleModelsTest {
         )
         assertEquals(86, CapsuleHub.transientEvent.value?.progressPercent)
         assertEquals(CapsuleDisplayState.MINI, CapsuleHub.displayState.value)
+    }
+
+    @Test
+    fun capsuleHub_threeAtOnceAndStackCard() {
+        CapsuleHub.triggerThreeAtOnceDemo()
+        assertEquals(3, CapsuleHub.orderedCards.value.size)
+
+        CapsuleHub.openStackCard()
+        assertEquals(CapsuleDisplayState.EXPANDED, CapsuleHub.displayState.value)
+        assertTrue(CapsuleHub.activeCard.value is DynamicCard.StackCard)
+
+        CapsuleHub.setPinnedNote("Gate B12")
+        assertEquals("Gate B12", CapsuleHub.pinnedNote.value)
+        assertTrue(CapsuleHub.orderedCards.value.any { it.id == "pinned_note" })
+    }
+
+    @Test
+    fun capsuleHub_hideOwnAppActivityFiltersForegroundPackage() {
+        CapsuleHub.triggerDemoCard(CardKind.MEDIA)
+        CapsuleHub.updateSettings { it.copy(hideOwnAppActivity = true) }
+        CapsuleHub.setForegroundPackage("com.example.music")
+        // Demo media card stays visible as demo preview unless replaced by real package card
+        assertTrue(CapsuleHub.orderedCards.value.isNotEmpty())
+
+        CapsuleHub.upsertCard(
+            DynamicCard.NotificationCard(
+                id = "real_spotify",
+                packageName = "com.spotify.music",
+                appName = "Spotify",
+                title = "Playing",
+                text = "Track",
+                timestampMs = 10L,
+            ),
+        )
+        CapsuleHub.setForegroundPackage("com.spotify.music")
+        assertTrue(CapsuleHub.orderedCards.value.none { it.id == "real_spotify" })
     }
 }

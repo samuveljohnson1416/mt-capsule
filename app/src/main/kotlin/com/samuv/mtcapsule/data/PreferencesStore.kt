@@ -11,6 +11,7 @@ import com.samuv.mtcapsule.model.CollapsedStyle
 import com.samuv.mtcapsule.model.EventKind
 import com.samuv.mtcapsule.model.GestureAction
 import com.samuv.mtcapsule.model.GestureType
+import com.samuv.mtcapsule.model.IslandTheme
 import com.samuv.mtcapsule.model.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,7 +24,8 @@ class PreferencesStore(context: Context) {
         val default = CapsuleSettings()
         val storedVersion = prefs.getInt(KEY_SCHEMA_VERSION, 1)
         val migrateV3 = storedVersion < 3
-        val migrateV4 = storedVersion < CURRENT_SCHEMA_VERSION
+        val migrateV4 = storedVersion < 4
+        val migrateV5 = storedVersion < CURRENT_SCHEMA_VERSION
 
         val enabledCards = decodeEnumSet(prefs.getString(KEY_ENABLED_CARDS, null), default.enabledDynamicCards)
         val priorityParsed = decodeEnumList<CardKind>(prefs.getString(KEY_PRIORITY_ORDER, null))
@@ -54,10 +56,17 @@ class PreferencesStore(context: Context) {
             miniWidthDp = if (migrateV4) default.miniWidthDp else prefs.getFloat(KEY_MINI_WIDTH, default.miniWidthDp),
             miniHeightDp = if (migrateV3) default.miniHeightDp else prefs.getFloat(KEY_MINI_HEIGHT, default.miniHeightDp),
             expandedWidthDp = if (migrateV3) default.expandedWidthDp else prefs.getFloat(KEY_EXPANDED_WIDTH, default.expandedWidthDp),
-            cornerRadiusDp = if (migrateV3) default.cornerRadiusDp else prefs.getFloat(KEY_CORNER_RADIUS, default.cornerRadiusDp),
+            cornerRadiusDp = if (migrateV5) default.cornerRadiusDp else prefs.getFloat(KEY_CORNER_RADIUS, default.cornerRadiusDp),
             bounceIntensity = enumValueOrDefault(prefs.getString(KEY_BOUNCE, null), default.bounceIntensity),
             animationSpeed = prefs.getFloat(KEY_ANIM_SPEED, default.animationSpeed),
             themeMode = enumValueOrDefault(prefs.getString(KEY_THEME_MODE, null), default.themeMode),
+            islandTheme = if (migrateV5) {
+                default.islandTheme
+            } else {
+                enumValueOrDefault(prefs.getString(KEY_ISLAND_THEME, null), default.islandTheme)
+            },
+            calibrateCutout = false,
+            holeSizeDeltaDp = prefs.getFloat(KEY_HOLE_DELTA, default.holeSizeDeltaDp),
             useMonetColors = prefs.getBoolean(KEY_MONET, default.useMonetColors),
             hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, default.hapticsEnabled),
             showSideBubbles = prefs.getBoolean(KEY_SIDE_BUBBLES, default.showSideBubbles),
@@ -65,8 +74,11 @@ class PreferencesStore(context: Context) {
             hideInLandscape = prefs.getBoolean(KEY_HIDE_LANDSCAPE, default.hideInLandscape),
             hideOnLockScreen = prefs.getBoolean(KEY_HIDE_LOCKSCREEN, default.hideOnLockScreen),
             hideMessageContentOnLockScreen = prefs.getBoolean(KEY_HIDE_MSG_LOCK, default.hideMessageContentOnLockScreen),
+            hideOwnAppActivity = prefs.getBoolean(KEY_HIDE_OWN_APP, default.hideOwnAppActivity),
             rotateAlbumCover = prefs.getBoolean(KEY_ROTATE_COVER, default.rotateAlbumCover),
+            useVinylStyle = if (migrateV5) default.useVinylStyle else prefs.getBoolean(KEY_VINYL_STYLE, default.useVinylStyle),
             neonBorderEnabled = prefs.getBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
+            keylineTintEnabled = if (migrateV5) default.keylineTintEnabled else prefs.getBoolean(KEY_KEYLINE_TINT, default.keylineTintEnabled),
             reducedMotionMode = prefs.getBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
             highRefreshRate120Hz = prefs.getBoolean(KEY_HIGH_REFRESH_120HZ, default.highRefreshRate120Hz),
             persistentChargingPill = if (migrateV3) {
@@ -83,7 +95,7 @@ class PreferencesStore(context: Context) {
             gestureBindings = gestures,
             shortcutPackages = decodeStringList(prefs.getString(KEY_SHORTCUT_PACKAGES, null)),
         )
-        if (migrateV4) {
+        if (migrateV5) {
             save(loaded)
         }
         return loaded
@@ -107,6 +119,8 @@ class PreferencesStore(context: Context) {
             putString(KEY_BOUNCE, settings.bounceIntensity.name)
             putFloat(KEY_ANIM_SPEED, settings.animationSpeed)
             putString(KEY_THEME_MODE, settings.themeMode.name)
+            putString(KEY_ISLAND_THEME, settings.islandTheme.name)
+            putFloat(KEY_HOLE_DELTA, settings.holeSizeDeltaDp)
             putBoolean(KEY_MONET, settings.useMonetColors)
             putBoolean(KEY_HAPTICS, settings.hapticsEnabled)
             putBoolean(KEY_SIDE_BUBBLES, settings.showSideBubbles)
@@ -114,8 +128,11 @@ class PreferencesStore(context: Context) {
             putBoolean(KEY_HIDE_LANDSCAPE, settings.hideInLandscape)
             putBoolean(KEY_HIDE_LOCKSCREEN, settings.hideOnLockScreen)
             putBoolean(KEY_HIDE_MSG_LOCK, settings.hideMessageContentOnLockScreen)
+            putBoolean(KEY_HIDE_OWN_APP, settings.hideOwnAppActivity)
             putBoolean(KEY_ROTATE_COVER, settings.rotateAlbumCover)
+            putBoolean(KEY_VINYL_STYLE, settings.useVinylStyle)
             putBoolean(KEY_NEON_BORDER, settings.neonBorderEnabled)
+            putBoolean(KEY_KEYLINE_TINT, settings.keylineTintEnabled)
             putBoolean(KEY_REDUCED_MOTION, settings.reducedMotionMode)
             putBoolean(KEY_HIGH_REFRESH_120HZ, settings.highRefreshRate120Hz)
             putBoolean(KEY_PERSISTENT_CHARGING, settings.persistentChargingPill)
@@ -151,6 +168,8 @@ class PreferencesStore(context: Context) {
             root.put(KEY_BOUNCE, settings.bounceIntensity.name)
             root.put(KEY_ANIM_SPEED, settings.animationSpeed.toDouble())
             root.put(KEY_THEME_MODE, settings.themeMode.name)
+            root.put(KEY_ISLAND_THEME, settings.islandTheme.name)
+            root.put(KEY_HOLE_DELTA, settings.holeSizeDeltaDp.toDouble())
             root.put(KEY_MONET, settings.useMonetColors)
             root.put(KEY_HAPTICS, settings.hapticsEnabled)
             root.put(KEY_SIDE_BUBBLES, settings.showSideBubbles)
@@ -158,8 +177,11 @@ class PreferencesStore(context: Context) {
             root.put(KEY_HIDE_LANDSCAPE, settings.hideInLandscape)
             root.put(KEY_HIDE_LOCKSCREEN, settings.hideOnLockScreen)
             root.put(KEY_HIDE_MSG_LOCK, settings.hideMessageContentOnLockScreen)
+            root.put(KEY_HIDE_OWN_APP, settings.hideOwnAppActivity)
             root.put(KEY_ROTATE_COVER, settings.rotateAlbumCover)
+            root.put(KEY_VINYL_STYLE, settings.useVinylStyle)
             root.put(KEY_NEON_BORDER, settings.neonBorderEnabled)
+            root.put(KEY_KEYLINE_TINT, settings.keylineTintEnabled)
             root.put(KEY_REDUCED_MOTION, settings.reducedMotionMode)
             root.put(KEY_HIGH_REFRESH_120HZ, settings.highRefreshRate120Hz)
             root.put(KEY_PERSISTENT_CHARGING, settings.persistentChargingPill)
@@ -202,6 +224,8 @@ class PreferencesStore(context: Context) {
                 bounceIntensity = enumOrDefault(obj.optString(KEY_BOUNCE), default.bounceIntensity),
                 animationSpeed = obj.optDouble(KEY_ANIM_SPEED, default.animationSpeed.toDouble()).toFloat(),
                 themeMode = enumOrDefault(obj.optString(KEY_THEME_MODE), default.themeMode),
+                islandTheme = enumOrDefault(obj.optString(KEY_ISLAND_THEME), default.islandTheme),
+                holeSizeDeltaDp = obj.optDouble(KEY_HOLE_DELTA, default.holeSizeDeltaDp.toDouble()).toFloat(),
                 useMonetColors = obj.optBoolean(KEY_MONET, default.useMonetColors),
                 hapticsEnabled = obj.optBoolean(KEY_HAPTICS, default.hapticsEnabled),
                 showSideBubbles = obj.optBoolean(KEY_SIDE_BUBBLES, default.showSideBubbles),
@@ -209,8 +233,11 @@ class PreferencesStore(context: Context) {
                 hideInLandscape = obj.optBoolean(KEY_HIDE_LANDSCAPE, default.hideInLandscape),
                 hideOnLockScreen = obj.optBoolean(KEY_HIDE_LOCKSCREEN, default.hideOnLockScreen),
                 hideMessageContentOnLockScreen = obj.optBoolean(KEY_HIDE_MSG_LOCK, default.hideMessageContentOnLockScreen),
+                hideOwnAppActivity = obj.optBoolean(KEY_HIDE_OWN_APP, default.hideOwnAppActivity),
                 rotateAlbumCover = obj.optBoolean(KEY_ROTATE_COVER, default.rotateAlbumCover),
+                useVinylStyle = obj.optBoolean(KEY_VINYL_STYLE, default.useVinylStyle),
                 neonBorderEnabled = obj.optBoolean(KEY_NEON_BORDER, default.neonBorderEnabled),
+                keylineTintEnabled = obj.optBoolean(KEY_KEYLINE_TINT, default.keylineTintEnabled),
                 reducedMotionMode = obj.optBoolean(KEY_REDUCED_MOTION, default.reducedMotionMode),
                 highRefreshRate120Hz = obj.optBoolean(KEY_HIGH_REFRESH_120HZ, default.highRefreshRate120Hz),
                 persistentChargingPill = obj.optBoolean(KEY_PERSISTENT_CHARGING, default.persistentChargingPill),
@@ -250,7 +277,7 @@ class PreferencesStore(context: Context) {
             }
         }
 
-        const val CURRENT_SCHEMA_VERSION = 4
+        const val CURRENT_SCHEMA_VERSION = 5
         const val PREFS_NAME = "mt_capsule_settings"
         const val KEY_SCHEMA_VERSION = "schema_version"
         const val KEY_ENABLED = "capsule_enabled"
@@ -268,6 +295,8 @@ class PreferencesStore(context: Context) {
         const val KEY_BOUNCE = "bounce"
         const val KEY_ANIM_SPEED = "anim_speed"
         const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_ISLAND_THEME = "island_theme"
+        const val KEY_HOLE_DELTA = "hole_size_delta"
         const val KEY_MONET = "monet"
         const val KEY_HAPTICS = "haptics"
         const val KEY_SIDE_BUBBLES = "side_bubbles"
@@ -275,8 +304,11 @@ class PreferencesStore(context: Context) {
         const val KEY_HIDE_LANDSCAPE = "hide_landscape"
         const val KEY_HIDE_LOCKSCREEN = "hide_lockscreen"
         const val KEY_HIDE_MSG_LOCK = "hide_msg_lock"
+        const val KEY_HIDE_OWN_APP = "hide_own_app"
         const val KEY_ROTATE_COVER = "rotate_cover"
+        const val KEY_VINYL_STYLE = "use_vinyl_style"
         const val KEY_NEON_BORDER = "neon_border"
+        const val KEY_KEYLINE_TINT = "keyline_tint"
         const val KEY_REDUCED_MOTION = "reduced_motion"
         const val KEY_HIGH_REFRESH_120HZ = "high_refresh_120hz"
         const val KEY_PERSISTENT_CHARGING = "persistent_charging_pill"

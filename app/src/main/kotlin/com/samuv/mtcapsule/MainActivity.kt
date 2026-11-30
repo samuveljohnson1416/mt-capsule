@@ -6,34 +6,35 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.samuv.mtcapsule.data.CapsuleHub
-import com.samuv.mtcapsule.ui.AppearanceScreen
-import com.samuv.mtcapsule.ui.CardsScreen
-import com.samuv.mtcapsule.ui.GesturesEventsScreen
-import com.samuv.mtcapsule.ui.HomeScreen
+import com.samuv.mtcapsule.ui.CardsTabScreen
+import com.samuv.mtcapsule.ui.IslandTabScreen
+import com.samuv.mtcapsule.ui.SettingsPage
+import com.samuv.mtcapsule.ui.SettingsTabScreen
+import com.samuv.mtcapsule.ui.theme.LocalHigPalette
 import com.samuv.mtcapsule.ui.theme.MTCapsuleTheme
 import com.samuv.mtcapsule.util.DisplayRefreshHelper
 
@@ -56,13 +57,11 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class RootTab(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Rounded.Home),
-    CARDS("Cards", Icons.Rounded.Apps),
-    GESTURES("Gestures", Icons.Rounded.TouchApp),
-    STYLE("Cutout", Icons.Rounded.Palette),
+    ISLAND("Island", Icons.Rounded.RadioButtonChecked),
+    CARDS("Cards", Icons.Rounded.GridView),
+    SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MTCapsuleRoot() {
     val settings by CapsuleHub.settings.collectAsStateWithLifecycle()
@@ -77,53 +76,79 @@ fun MTCapsuleRoot() {
     }
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var settingsSubPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     val selectedTab = RootTab.entries[selectedTabIndex]
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val setupIncomplete = !status.accessibilityEnabled || !status.notificationAccessEnabled
 
     MTCapsuleTheme(
         themeMode = settings.themeMode,
         dynamicColor = settings.useMonetColors,
     ) {
+        val hig = LocalHigPalette.current
         Scaffold(
-            modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-            topBar = {
-                LargeTopAppBar(
-                    title = { Text("Material Capsule") },
-                    scrollBehavior = scrollBehavior,
-                )
-            },
+            containerColor = hig.bg,
             bottomBar = {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = hig.card,
+                    tonalElevation = 0.dp,
+                ) {
                     RootTab.entries.forEachIndexed { idx, tab ->
+                        val isSelected = selectedTabIndex == idx
                         NavigationBarItem(
-                            selected = selectedTabIndex == idx,
-                            onClick = { selectedTabIndex = idx },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            selected = isSelected,
+                            onClick = {
+                                if (tab != RootTab.SETTINGS) settingsSubPage = null
+                                else if (isSelected) settingsSubPage = null
+                                selectedTabIndex = idx
+                            },
+                            icon = {
+                                if (tab == RootTab.ISLAND && setupIncomplete) {
+                                    BadgedBox(badge = { Badge { Text("!") } }) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                } else {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            },
                             label = { Text(tab.label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = hig.blue,
+                                selectedTextColor = hig.blue,
+                                unselectedIconColor = hig.secondary,
+                                unselectedTextColor = hig.secondary,
+                                indicatorColor = hig.blue.copy(alpha = 0.12f),
+                            ),
                         )
                     }
                 }
             },
         ) { innerPadding ->
             when (selectedTab) {
-                RootTab.HOME -> HomeScreen(
+                RootTab.ISLAND -> IslandTabScreen(
                     innerPadding = innerPadding,
                     settings = settings,
                     status = status,
                     cutoutMetrics = cutoutMetrics,
+                    onOpenPermissions = {
+                        selectedTabIndex = RootTab.SETTINGS.ordinal
+                        settingsSubPage = SettingsPage.PERMISSIONS_KEEP_ALIVE
+                    },
+                    onOpenLookFit = {
+                        selectedTabIndex = RootTab.SETTINGS.ordinal
+                        settingsSubPage = SettingsPage.LOOK_AND_FIT
+                    },
                 )
-                RootTab.CARDS -> CardsScreen(
+                RootTab.CARDS -> CardsTabScreen(
                     innerPadding = innerPadding,
                     settings = settings,
                 )
-                RootTab.GESTURES -> GesturesEventsScreen(
+                RootTab.SETTINGS -> SettingsTabScreen(
                     innerPadding = innerPadding,
                     settings = settings,
-                )
-                RootTab.STYLE -> AppearanceScreen(
-                    innerPadding = innerPadding,
-                    settings = settings,
+                    status = status,
                     cutoutMetrics = cutoutMetrics,
+                    activeSubPage = settingsSubPage,
+                    onNavigate = { settingsSubPage = it },
                 )
             }
         }

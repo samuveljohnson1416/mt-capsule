@@ -41,6 +41,76 @@ enum class ThemeMode(val label: String) {
     OLED("Black (OLED)"),
 }
 
+enum class IslandTheme(
+    val label: String,
+    val bgArgb: Long,
+    val fgArgb: Long,
+    val secondaryArgb: Long,
+    val surfaceArgb: Long,
+    val strokeArgb: Long,
+    val bgAlpha: Float = 1f,
+    val isLight: Boolean = false,
+) {
+    IPHONE_BLACK(
+        label = "iPhone Black",
+        bgArgb = 0xFF000000L,
+        fgArgb = 0xFFFFFFFFL,
+        secondaryArgb = 0xFFAEAEB2L,
+        surfaceArgb = 0xFF2C2C2EL,
+        strokeArgb = 0x33FFFFFFL,
+    ),
+    IPHONE_GLASS(
+        label = "iPhone Glass",
+        bgArgb = 0xFF1C1C1EL,
+        fgArgb = 0xFFFFFFFFL,
+        secondaryArgb = 0xFFD1D1D6L,
+        surfaceArgb = 0x33FFFFFFL,
+        strokeArgb = 0x48FFFFFFL,
+        bgAlpha = 0.72f,
+    ),
+    GRAPHITE(
+        label = "Graphite",
+        bgArgb = 0xFF1C1C1EL,
+        fgArgb = 0xFFFFFFFFL,
+        secondaryArgb = 0xFFAEAEB2L,
+        surfaceArgb = 0xFF3A3A3CL,
+        strokeArgb = 0x33FFFFFFL,
+    ),
+    OCEAN(
+        label = "Ocean",
+        bgArgb = 0xFF04213AL,
+        fgArgb = 0xFFE0F2FFL,
+        secondaryArgb = 0xFF9FD3F5L,
+        surfaceArgb = 0xFF0B3A5CL,
+        strokeArgb = 0x446FA9CFL,
+    ),
+    ROSE(
+        label = "Rose",
+        bgArgb = 0xFF2B0A16L,
+        fgArgb = 0xFFFFE4ECL,
+        secondaryArgb = 0xFFF7B6C8L,
+        surfaceArgb = 0xFF4A1426L,
+        strokeArgb = 0x44F7B6C8L,
+    ),
+    LAVENDER(
+        label = "Lavender",
+        bgArgb = 0xFF1E1433L,
+        fgArgb = 0xFFEEE6FFL,
+        secondaryArgb = 0xFFCDBAF5L,
+        surfaceArgb = 0xFF33255AL,
+        strokeArgb = 0x44CDBAF5L,
+    ),
+    LIGHT(
+        label = "Light",
+        bgArgb = 0xFFF2F2F7L,
+        fgArgb = 0xFF000000L,
+        secondaryArgb = 0xFF48484AL,
+        surfaceArgb = 0xFFE0E0E6L,
+        strokeArgb = 0x26000000L,
+        isLight = true,
+    ),
+}
+
 enum class CardKind(val title: String, val subtitle: String) {
     CALL("Call", "Incoming or ongoing phone and messenger calls with live timer"),
     NAVIGATION("Navigation", "Turn-by-turn directions & ETA from Google Maps"),
@@ -123,10 +193,13 @@ data class CapsuleSettings(
     val miniWidthDp: Float = 180f,
     val miniHeightDp: Float = 30f,
     val expandedWidthDp: Float = 348f,
-    val cornerRadiusDp: Float = 34f,
+    val cornerRadiusDp: Float = 38f,
     val bounceIntensity: BounceIntensity = BounceIntensity.HIGH,
     val animationSpeed: Float = 1.0f,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val islandTheme: IslandTheme = IslandTheme.IPHONE_BLACK,
+    val calibrateCutout: Boolean = false,
+    val holeSizeDeltaDp: Float = 0f,
     val useMonetColors: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val showSideBubbles: Boolean = true,
@@ -134,8 +207,11 @@ data class CapsuleSettings(
     val hideInLandscape: Boolean = true,
     val hideOnLockScreen: Boolean = false,
     val hideMessageContentOnLockScreen: Boolean = true,
+    val hideOwnAppActivity: Boolean = false,
     val rotateAlbumCover: Boolean = true,
+    val useVinylStyle: Boolean = false,
     val neonBorderEnabled: Boolean = true,
+    val keylineTintEnabled: Boolean = true,
     val reducedMotionMode: Boolean = false,
     val highRefreshRate120Hz: Boolean = true,
     val persistentChargingPill: Boolean = false,
@@ -181,6 +257,18 @@ data class InlineReplySpec(
     val choices: List<String>,
 )
 
+enum class CardActionStyle {
+    NORMAL,
+    POSITIVE,
+    NEGATIVE,
+}
+
+data class CardActionButton(
+    val title: String,
+    val pendingIntent: PendingIntent,
+    val style: CardActionStyle = CardActionStyle.NORMAL,
+)
+
 sealed interface DynamicCard {
     val id: String
     val kind: CardKind
@@ -196,6 +284,7 @@ sealed interface DynamicCard {
         val durationMs: Long,
         val albumArt: Bitmap? = null,
         val accentArgb: Int? = null,
+        val sessionActivity: PendingIntent? = null,
     ) : DynamicCard {
         override val kind: CardKind = CardKind.MEDIA
     }
@@ -209,6 +298,8 @@ sealed interface DynamicCard {
         val timestampMs: Long,
         val contentIntent: PendingIntent? = null,
         val inlineReply: InlineReplySpec? = null,
+        val largeIcon: Bitmap? = null,
+        val actions: List<CardActionButton> = emptyList(),
         val isDemo: Boolean = false,
     ) : DynamicCard {
         override val kind: CardKind = CardKind.NOTIFICATION
@@ -221,6 +312,8 @@ sealed interface DynamicCard {
         val instruction: String,
         val etaOrDistance: String,
         val contentIntent: PendingIntent? = null,
+        val maneuverIcon: Bitmap? = null,
+        val actions: List<CardActionButton> = emptyList(),
     ) : DynamicCard {
         override val kind: CardKind = CardKind.NAVIGATION
     }
@@ -244,6 +337,7 @@ sealed interface DynamicCard {
         val progress: Int,
         val maxProgress: Int,
         val indeterminate: Boolean,
+        val contentIntent: PendingIntent? = null,
     ) : DynamicCard {
         override val kind: CardKind = CardKind.PROGRESS
     }
@@ -254,17 +348,24 @@ sealed interface DynamicCard {
         val label: String,
         val remainingText: String,
         val isPaused: Boolean,
+        val chronoBaseElapsedMs: Long = 0L,
+        val isCountdown: Boolean = true,
+        val contentIntent: PendingIntent? = null,
+        val actions: List<CardActionButton> = emptyList(),
     ) : DynamicCard {
         override val kind: CardKind = CardKind.TIMER
     }
 
     data class CallCard(
         override val id: String,
+        val packageName: String = "",
         val callerName: String,
         val statusText: String,
         val isIncoming: Boolean,
         val startedAtElapsedMs: Long,
         val contentIntent: PendingIntent? = null,
+        val avatar: Bitmap? = null,
+        val actions: List<CardActionButton> = emptyList(),
     ) : DynamicCard {
         override val kind: CardKind = CardKind.CALL
     }
@@ -289,6 +390,13 @@ sealed interface DynamicCard {
     data class ShortcutsCard(
         override val id: String = "shortcuts",
         val apps: List<ShortcutAppInfo>,
+    ) : DynamicCard {
+        override val kind: CardKind = CardKind.SHORTCUTS
+    }
+
+    data class StackCard(
+        override val id: String = "stack",
+        val cards: List<DynamicCard>,
     ) : DynamicCard {
         override val kind: CardKind = CardKind.SHORTCUTS
     }

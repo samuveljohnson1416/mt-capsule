@@ -20,7 +20,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,10 +42,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Navigation
@@ -63,22 +64,19 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -127,15 +125,76 @@ import com.samuv.mtcapsule.data.CapsuleHub
 import com.samuv.mtcapsule.model.CapsuleDisplayState
 import com.samuv.mtcapsule.model.CapsuleMode
 import com.samuv.mtcapsule.model.CapsuleSettings
+import com.samuv.mtcapsule.model.CardActionButton
+import com.samuv.mtcapsule.model.CardActionStyle
 import com.samuv.mtcapsule.model.CollapsedStyle
 import com.samuv.mtcapsule.model.CutoutMetrics
 import com.samuv.mtcapsule.model.DynamicCard
 import com.samuv.mtcapsule.model.EventKind
 import com.samuv.mtcapsule.model.GestureType
+import com.samuv.mtcapsule.model.IslandTheme
 import com.samuv.mtcapsule.model.TransientEvent
 import com.samuv.mtcapsule.util.AppIconCache
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+
+object CapsuleOverlayDimensions {
+    fun expandedHeightFor(card: DynamicCard?, reserveCameraTopGap: Boolean): Float {
+        val bodyDp = when (card) {
+            is DynamicCard.MediaCard -> 182f
+            is DynamicCard.NotificationCard -> when {
+                card.inlineReply != null -> 200f
+                card.actions.isNotEmpty() -> 170f
+                else -> 162f
+            }
+            is DynamicCard.SlidersCard -> 174f
+            is DynamicCard.NavigationCard -> 148f
+            is DynamicCard.ProgressCard -> 136f
+            is DynamicCard.CallCard -> 136f
+            is DynamicCard.TimerCard -> 132f
+            is DynamicCard.ChargingCard -> 118f
+            is DynamicCard.FlashlightCard -> 114f
+            is DynamicCard.ShortcutsCard -> 140f
+            is DynamicCard.StackCard -> (54f + card.cards.take(4).size * 50f).coerceIn(130f, 254f)
+            null -> 124f
+        }
+        return bodyDp + if (reserveCameraTopGap) 26f else 0f
+    }
+}
+
+private data class IslandPaletteColors(
+    val bg: Color,
+    val fg: Color,
+    val fgSecondary: Color,
+    val surface: Color,
+    val stroke: Color,
+    val isLight: Boolean,
+)
+
+private fun IslandTheme.toPaletteColors(
+    collapsed: Boolean,
+    collapsedAlpha: Float,
+    calibrating: Boolean,
+): IslandPaletteColors {
+    if (calibrating && collapsed) {
+        return IslandPaletteColors(
+            bg = Color(0xFFFF3B30).copy(alpha = 0.88f),
+            fg = Color.White,
+            fgSecondary = Color.White.copy(alpha = 0.85f),
+            surface = Color.White.copy(alpha = 0.25f),
+            stroke = Color(0xFFFF8A80),
+            isLight = false,
+        )
+    }
+    return IslandPaletteColors(
+        bg = Color(bgArgb).copy(alpha = if (collapsed) collapsedAlpha else bgAlpha),
+        fg = Color(fgArgb),
+        fgSecondary = Color(secondaryArgb),
+        surface = Color(surfaceArgb),
+        stroke = Color(strokeArgb),
+        isLight = isLight,
+    )
+}
 
 @Composable
 fun DynamicCapsuleOverlay(
@@ -156,11 +215,12 @@ fun DynamicCapsuleOverlay(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
 
-    val cutoutWidthDp = remember(cutoutMetrics, density) {
-        with(density) { cutoutMetrics.widthPx.toDp().coerceIn(32.dp, 46.dp) }
+    val cutoutWidthDp = remember(cutoutMetrics, settings.holeSizeDeltaDp, density) {
+        with(density) { (cutoutMetrics.widthPx.toDp() + settings.holeSizeDeltaDp.dp).coerceIn(26.dp, 58.dp) }
     }
     val hasVisibleTucked = isTucked && activeCard != null && displayState == CapsuleDisplayState.COLLAPSED
     val effectiveCollapsedStyle = when {
+        settings.calibrateCutout -> CollapsedStyle.CAMERA_RING
         hasVisibleTucked && settings.collapsedStyle == CollapsedStyle.NONE -> CollapsedStyle.CAMERA_RING
         else -> settings.collapsedStyle
     }
@@ -187,8 +247,9 @@ fun DynamicCapsuleOverlay(
                     targetRadiusDp = 12.dp
                 }
                 CollapsedStyle.CAMERA_RING -> {
-                    val ringHeight = (settings.miniHeightDp - 2f).coerceIn(24f, 34f).dp
-                    targetWidthDp = cutoutWidthDp + 8.dp
+                    val ringHeight = (settings.miniHeightDp - 2f + settings.holeSizeDeltaDp)
+                        .coerceIn(18f, 42f).dp
+                    targetWidthDp = (cutoutWidthDp + 8.dp).coerceAtLeast(24.dp)
                     targetHeightDp = ringHeight
                     targetRadiusDp = ringHeight / 2f
                 }
@@ -200,9 +261,10 @@ fun DynamicCapsuleOverlay(
             targetRadiusDp = (settings.miniHeightDp / 2f).dp
         }
         CapsuleDisplayState.EXPANDED -> {
-            val cameraHeaderBonus = if (reserveCameraTopGap) 24.dp else 0.dp
             targetWidthDp = settings.expandedWidthDp.dp
-            targetHeightDp = expandedHeightFor(activeCard) + cameraHeaderBonus
+            targetHeightDp = CapsuleOverlayDimensions
+                .expandedHeightFor(activeCard, reserveCameraTopGap)
+                .dp
             targetRadiusDp = settings.cornerRadiusDp.dp
         }
     }
@@ -247,14 +309,16 @@ fun DynamicCapsuleOverlay(
         return
     }
 
-    val accentColor = resolveAccentColor(activeCard, transientEvent, MaterialTheme.colorScheme.primary)
-    val capsuleBg = if (displayState == CapsuleDisplayState.COLLAPSED) {
-        Color.Black.copy(alpha = settings.collapsedAlpha)
-    } else {
-        Color.Black
-    }
+    val defaultAccent = if (settings.islandTheme.isLight) Color(0xFF007AFF) else Color(0xFF0A84FF)
+    val accentColor = resolveAccentColor(activeCard, transientEvent, defaultAccent)
+    val palette = settings.islandTheme.toPaletteColors(
+        collapsed = displayState == CapsuleDisplayState.COLLAPSED,
+        collapsedAlpha = settings.collapsedAlpha,
+        calibrating = settings.calibrateCutout,
+    )
+    val concentricRadius = (settings.cornerRadiusDp.dp - 16.dp).coerceIn(12.dp, 22.dp)
 
-    // Keep infinite animation state wrapped in State<Float> and read strictly in Draw phase (zero recompositions)
+    // Keep infinite sweep animation state read strictly inside Draw phase (zero recompositions)
     val neonPhaseState = rememberNeonPhaseState(
         enabled = animationsActive && settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED,
     )
@@ -266,6 +330,12 @@ fun DynamicCapsuleOverlay(
             null
         }
     }
+    val hiddenStackCount = (orderedCards.size - 2).coerceAtLeast(0)
+    val bubbleScaleState = animateFloatAsState(
+        targetValue = if (sideBubbleCard != null) 1f else 0.4f,
+        animationSpec = spring(dampingRatio = damping, stiffness = stiffness),
+        label = "sideBubbleScale",
+    )
 
     fun triggerHaptic() {
         if (settings.hapticsEnabled) {
@@ -303,48 +373,51 @@ fun DynamicCapsuleOverlay(
                         clip = true
                     }
                     .drawBehind {
-                        drawRect(capsuleBg)
-                        if (displayState == CapsuleDisplayState.EXPANDED) {
+                        drawRect(palette.bg)
+                        if (displayState == CapsuleDisplayState.EXPANDED && settings.keylineTintEnabled && !palette.isLight) {
                             drawRect(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        accentColor.copy(alpha = 0.16f),
+                                        accentColor.copy(alpha = 0.14f),
                                         Color.Transparent,
                                     ),
-                                    center = Offset(size.width * 0.5f, size.height * 0.18f),
-                                    radius = size.width * 0.8f,
+                                    center = Offset(size.width * 0.5f, size.height * 0.16f),
+                                    radius = size.width * 0.85f,
                                 ),
                             )
                         }
                     }
                     .drawWithContent {
                         drawContent()
-                        val strokePx = if (displayState == CapsuleDisplayState.COLLAPSED) {
-                            settings.collapsedBorderDp.dp.toPx()
-                        } else if (settings.neonBorderEnabled) {
-                            1.5.dp.toPx()
-                        } else {
-                            1.dp.toPx()
+                        val strokePx = when {
+                            settings.calibrateCutout && displayState == CapsuleDisplayState.COLLAPSED -> 2.dp.toPx()
+                            displayState == CapsuleDisplayState.COLLAPSED -> settings.collapsedBorderDp.dp.toPx()
+                            settings.neonBorderEnabled -> 1.5.dp.toPx()
+                            else -> 1.dp.toPx()
                         }
                         val rPx = animatedRadiusPxState.value.coerceAtMost(minOf(size.width, size.height) / 2f)
                         val sweep = neonPhaseState.value
-                        val brush = if (settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED) {
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    accentColor.copy(alpha = 0.88f),
-                                    Color.White.copy(alpha = 0.42f),
-                                    accentColor.copy(alpha = 0.72f),
-                                ),
-                                startX = -size.width * 0.4f + size.width * sweep,
-                                endX = size.width * 0.9f + size.width * sweep,
-                            )
-                        } else {
-                            Brush.linearGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.22f else 0.19f),
-                                    accentColor.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.55f else 0.34f),
-                                ),
-                            )
+                        val brush = when {
+                            settings.calibrateCutout && displayState == CapsuleDisplayState.COLLAPSED ->
+                                SolidColor(Color(0xFFFF8A80))
+                            settings.neonBorderEnabled && displayState != CapsuleDisplayState.COLLAPSED ->
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.88f),
+                                        Color.White.copy(alpha = if (palette.isLight) 0.55f else 0.40f),
+                                        accentColor.copy(alpha = 0.72f),
+                                    ),
+                                    startX = -size.width * 0.4f + size.width * sweep,
+                                    endX = size.width * 0.9f + size.width * sweep,
+                                )
+                            settings.keylineTintEnabled ->
+                                Brush.linearGradient(
+                                    listOf(
+                                        palette.stroke,
+                                        accentColor.copy(alpha = if (displayState == CapsuleDisplayState.COLLAPSED) 0.55f else 0.36f),
+                                    ),
+                                )
+                            else -> SolidColor(palette.stroke)
                         }
                         drawRoundRect(
                             brush = brush,
@@ -410,7 +483,7 @@ fun DynamicCapsuleOverlay(
                         )
                     },
             ) {
-                CompositionLocalProvider(LocalContentColor provides Color.White) {
+                CompositionLocalProvider(LocalContentColor provides palette.fg) {
                     AnimatedContent(
                         targetState = displayState,
                         transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
@@ -420,6 +493,7 @@ fun DynamicCapsuleOverlay(
                             CapsuleDisplayState.COLLAPSED -> CollapsedContent(
                                 style = effectiveCollapsedStyle,
                                 isTucked = hasVisibleTucked,
+                                calibrating = settings.calibrateCutout,
                                 accentColor = accentColor,
                             )
                             CapsuleDisplayState.MINI -> MiniContent(
@@ -427,7 +501,9 @@ fun DynamicCapsuleOverlay(
                                 transientEvent = transientEvent,
                                 cutoutWidthDp = cutoutWidthDp,
                                 accentColor = accentColor,
+                                palette = palette,
                                 animationsActive = animationsActive,
+                                useVinylStyle = settings.useVinylStyle,
                                 rotateCover = settings.rotateAlbumCover,
                                 maskSensitiveContent = maskSensitiveContent,
                             )
@@ -435,7 +511,10 @@ fun DynamicCapsuleOverlay(
                                 card = activeCard,
                                 orderedCards = orderedCards,
                                 accentColor = accentColor,
+                                palette = palette,
+                                concentricRadius = concentricRadius,
                                 animationsActive = animationsActive,
+                                useVinylStyle = settings.useVinylStyle,
                                 rotateCover = settings.rotateAlbumCover,
                                 maskSensitiveContent = maskSensitiveContent,
                                 reserveCameraTopGap = reserveCameraTopGap,
@@ -450,33 +529,70 @@ fun DynamicCapsuleOverlay(
                 val bubbleAccent = resolveAccentColor(sideBubbleCard, null, accentColor)
                 Box(
                     modifier = Modifier
-                        .size(settings.miniHeightDp.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black)
-                        .drawWithContent {
-                            drawContent()
-                            drawCircle(
-                                brush = Brush.linearGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.22f),
-                                        bubbleAccent.copy(alpha = 0.45f),
+                        .graphicsLayer {
+                            val s = bubbleScaleState.value
+                            scaleX = s
+                            scaleY = s
+                            alpha = s.coerceIn(0f, 1f)
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(settings.miniHeightDp.dp)
+                            .clip(CircleShape)
+                            .background(palette.bg)
+                            .drawWithContent {
+                                drawContent()
+                                drawCircle(
+                                    brush = Brush.linearGradient(
+                                        listOf(
+                                            palette.stroke,
+                                            bubbleAccent.copy(alpha = if (settings.keylineTintEnabled) 0.5f else 0.25f),
+                                        ),
                                     ),
+                                    style = Stroke(width = 1.dp.toPx()),
+                                )
+                            }
+                            .combinedClickable(
+                                onClick = {
+                                    triggerHaptic()
+                                    CapsuleHub.selectCardById(sideBubbleCard.id)
+                                },
+                                onLongClick = {
+                                    triggerHaptic()
+                                    CapsuleHub.openStackCard()
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = iconForCard(sideBubbleCard),
+                            contentDescription = sideBubbleCard.kind.title,
+                            tint = bubbleAccent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    if (hiddenStackCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-3).dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF0A84FF))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "+$hiddenStackCount",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
                                 ),
-                                style = Stroke(width = 1.dp.toPx()),
+                                color = Color.White,
                             )
                         }
-                        .clickable {
-                            triggerHaptic()
-                            CapsuleHub.selectCardById(sideBubbleCard.id)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = iconForCard(sideBubbleCard),
-                        contentDescription = sideBubbleCard.kind.title,
-                        tint = bubbleAccent,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    }
                 }
             }
         },
@@ -523,27 +639,34 @@ private fun rememberNeonPhaseState(enabled: Boolean): State<Float> {
 private fun CollapsedContent(
     style: CollapsedStyle,
     isTucked: Boolean,
+    calibrating: Boolean,
     accentColor: Color,
 ) {
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        if (style == CollapsedStyle.DOT) {
-            Box(
+        when {
+            calibrating -> Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+            style == CollapsedStyle.DOT -> Box(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(5.dp)
                     .clip(CircleShape)
                     .background(accentColor),
             )
-        } else if (isTucked) {
-            Box(
+            isTucked -> Box(
                 modifier = Modifier
                     .padding(end = 4.dp)
                     .size(4.dp)
                     .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.9f)),
+                    .background(accentColor.copy(alpha = 0.92f)),
             )
         }
     }
@@ -564,7 +687,7 @@ private fun MiniProgressHalo(
         Canvas(modifier = Modifier.size(20.dp)) {
             val stroke = 2.dp.toPx()
             drawArc(
-                color = color.copy(alpha = 0.22f),
+                color = color.copy(alpha = 0.24f),
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -593,7 +716,9 @@ private fun MiniContent(
     transientEvent: TransientEvent?,
     cutoutWidthDp: Dp,
     accentColor: Color,
+    palette: IslandPaletteColors,
     animationsActive: Boolean,
+    useVinylStyle: Boolean,
     rotateCover: Boolean,
     maskSensitiveContent: Boolean,
 ) {
@@ -640,7 +765,9 @@ private fun MiniContent(
             } else {
                 when (activeCard) {
                     is DynamicCard.MediaCard -> {
-                        val spinAngleState = rememberVinylAngleState(animationsActive && rotateCover && activeCard.isPlaying)
+                        val spinAngleState = rememberVinylAngleState(
+                            animationsActive && useVinylStyle && rotateCover && activeCard.isPlaying,
+                        )
                         val art = activeCard.albumArt
                         if (art != null) {
                             Image(
@@ -649,8 +776,10 @@ private fun MiniContent(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(20.dp)
-                                    .graphicsLayer { rotationZ = spinAngleState.value }
-                                    .clip(CircleShape),
+                                    .graphicsLayer {
+                                        rotationZ = if (useVinylStyle) spinAngleState.value else 0f
+                                    }
+                                    .clip(if (useVinylStyle) CircleShape else RoundedCornerShape(6.dp)),
                             )
                         } else {
                             Icon(
@@ -665,12 +794,23 @@ private fun MiniContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Navigation,
-                            contentDescription = null,
-                            tint = Color(0xFF42A5F5),
-                            modifier = Modifier.size(15.dp),
-                        )
+                        val maneuver = activeCard.maneuverIcon
+                        if (maneuver != null) {
+                            Image(
+                                bitmap = maneuver.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Navigation,
+                                contentDescription = null,
+                                tint = Color(0xFF64D2FF),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                         Text(
                             text = activeCard.appName,
                             style = MaterialTheme.typography.labelSmall,
@@ -684,26 +824,37 @@ private fun MiniContent(
                     ) {
                         MiniProgressHalo(
                             fraction = activeCard.level / 100f,
-                            color = Color(0xFF66BB6A),
+                            color = Color(0xFF30D158),
                             icon = Icons.Rounded.Bolt,
                         )
                         Text(
                             text = "${activeCard.level}%",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF81C784),
+                            color = Color(0xFF30D158),
                         )
                     }
                     is DynamicCard.NotificationCard -> Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = if (maskSensitiveContent) Icons.Rounded.Lock else Icons.Rounded.Notifications,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(15.dp),
-                        )
+                        val avatar = if (!maskSensitiveContent) activeCard.largeIcon else null
+                        if (avatar != null) {
+                            Image(
+                                bitmap = avatar.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (maskSensitiveContent) Icons.Rounded.Lock else Icons.Rounded.Notifications,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                         Text(
                             text = if (maskSensitiveContent) activeCard.appName else activeCard.title,
                             style = MaterialTheme.typography.labelSmall,
@@ -744,19 +895,32 @@ private fun MiniContent(
                     is DynamicCard.TimerCard -> Icon(
                         imageVector = Icons.Rounded.Timer,
                         contentDescription = null,
-                        tint = Color(0xFFFFB74D),
+                        tint = Color(0xFFFF9F0A),
                         modifier = Modifier.size(16.dp),
                     )
-                    is DynamicCard.CallCard -> Icon(
-                        imageVector = Icons.Rounded.Call,
-                        contentDescription = null,
-                        tint = Color(0xFF66BB6A),
-                        modifier = Modifier.size(16.dp),
-                    )
+                    is DynamicCard.CallCard -> {
+                        val avatar = activeCard.avatar
+                        if (avatar != null) {
+                            Image(
+                                bitmap = avatar.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = null,
+                                tint = Color(0xFF30D158),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                     is DynamicCard.FlashlightCard -> Icon(
                         imageVector = Icons.Rounded.FlashlightOn,
                         contentDescription = null,
-                        tint = Color(0xFFFFCA28),
+                        tint = Color(0xFFFFD60A),
                         modifier = Modifier.size(16.dp),
                     )
                     else -> Spacer(modifier = Modifier.size(16.dp))
@@ -773,9 +937,9 @@ private fun MiniContent(
             if (transientEvent != null) {
                 Text(
                     text = transientEvent.detail,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = transientEvent.progressPercent?.let { Color(transientEvent.accentArgb) }
-                        ?: Color.White.copy(alpha = 0.85f),
+                        ?: palette.fgSecondary,
                     fontWeight = if (transientEvent.progressPercent != null) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -788,21 +952,22 @@ private fun MiniContent(
                     )
                     is DynamicCard.NavigationCard -> Text(
                         text = activeCard.etaOrDistance.ifEmpty { "Live" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF81D4FA),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = Color(0xFF64D2FF),
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     is DynamicCard.ChargingCard -> Text(
                         text = activeCard.chargeSource.substringBefore(" "),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = palette.fgSecondary,
                         maxLines = 1,
                     )
                     is DynamicCard.NotificationCard -> Text(
                         text = if (maskSensitiveContent) "Locked" else activeCard.text,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = palette.fgSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -810,25 +975,36 @@ private fun MiniContent(
                         val pct = ((activeCard.progress.toFloat() / activeCard.maxProgress.coerceAtLeast(1)) * 100).toInt()
                         Text(
                             text = if (activeCard.indeterminate) "..." else "$pct%",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = accentColor,
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    is DynamicCard.TimerCard -> Text(
-                        text = activeCard.remainingText,
+                    is DynamicCard.TimerCard -> ChronometerText(
+                        chronoBaseElapsedMs = activeCard.chronoBaseElapsedMs,
+                        isCountdown = activeCard.isCountdown,
+                        isPaused = activeCard.isPaused,
+                        fallbackText = activeCard.remainingText,
+                        color = Color(0xFFFF9F0A),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFFFCA28),
-                        fontWeight = FontWeight.Bold,
                     )
-                    is DynamicCard.CallCard -> CallDurationText(
-                        startedAtElapsedMs = activeCard.startedAtElapsedMs,
-                        color = Color(0xFF81C784),
-                    )
+                    is DynamicCard.CallCard -> if (activeCard.isIncoming) {
+                        Text(
+                            text = "Incoming",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF30D158),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    } else {
+                        CallDurationText(
+                            startedAtElapsedMs = activeCard.startedAtElapsedMs,
+                            color = Color(0xFF30D158),
+                        )
+                    }
                     is DynamicCard.FlashlightCard -> Text(
                         text = "Torch",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFFFCA28),
+                        color = Color(0xFFFFD60A),
                     )
                     else -> Spacer(modifier = Modifier.size(16.dp))
                 }
@@ -842,7 +1018,10 @@ private fun ExpandedContent(
     card: DynamicCard?,
     orderedCards: List<DynamicCard>,
     accentColor: Color,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
     animationsActive: Boolean,
+    useVinylStyle: Boolean,
     rotateCover: Boolean,
     maskSensitiveContent: Boolean,
     reserveCameraTopGap: Boolean,
@@ -870,7 +1049,7 @@ private fun ExpandedContent(
                 Text(
                     text = card?.kind?.title?.uppercase() ?: "DYNAMIC ISLAND",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.7.sp),
-                    color = accentColor.copy(alpha = 0.9f),
+                    color = accentColor.copy(alpha = 0.92f),
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
@@ -880,72 +1059,98 @@ private fun ExpandedContent(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val idx = orderedCards.indexOfFirst { it.id == card?.id }.let { if (it >= 0) it + 1 else 1 }
+                    if (orderedCards.size > 1 && card !is DynamicCard.StackCard) {
+                        val idx = orderedCards.indexOfFirst { it.id == card?.id }.let { if (it >= 0) it + 1 else 1 }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.surface)
+                                .combinedClickable(
+                                    onClick = { CapsuleHub.switchNextCard() },
+                                    onLongClick = { CapsuleHub.openStackCard() },
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "$idx/${orderedCards.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = palette.fg,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(5.dp))
+                    }
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(20.dp)
                             .clip(CircleShape)
-                            .background(accentColor),
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (orderedCards.size > 1) "$idx/${orderedCards.size}" else "LIVE",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
-                        color = Color.White.copy(alpha = 0.65f),
-                        maxLines = 1,
-                    )
+                            .background(palette.surface)
+                            .clickable { CapsuleHub.openSlidersCard() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = "Tools & Sliders",
+                            modifier = Modifier.size(11.dp),
+                            tint = palette.fgSecondary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(palette.surface)
+                            .clickable { CapsuleHub.collapse() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Collapse",
+                            modifier = Modifier.size(11.dp),
+                            tint = palette.fg,
+                        )
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
         }
 
-        when (card) {
-            is DynamicCard.MediaCard -> ExpandedMediaCard(card, accentColor, animationsActive, rotateCover)
-            is DynamicCard.NavigationCard -> ExpandedNavigationCard(card)
-            is DynamicCard.NotificationCard -> ExpandedNotificationCard(card, accentColor, maskSensitiveContent)
-            is DynamicCard.ChargingCard -> ExpandedChargingCard(card)
-            is DynamicCard.ProgressCard -> ExpandedProgressCard(card, accentColor)
-            is DynamicCard.TimerCard -> ExpandedTimerCard(card)
-            is DynamicCard.CallCard -> ExpandedCallCard(card)
-            is DynamicCard.FlashlightCard -> ExpandedFlashlightCard(card)
-            is DynamicCard.SlidersCard -> ExpandedSlidersCard(card, accentColor)
-            is DynamicCard.ShortcutsCard -> ExpandedShortcutsCard(card)
-            null -> Text("No active card", color = Color.White.copy(alpha = 0.7f))
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MiniActionPill(
-                    icon = Icons.Rounded.Tune,
-                    label = "Sliders",
-                    onClick = { CapsuleHub.openSlidersCard() },
+            when (card) {
+                is DynamicCard.MediaCard -> ExpandedMediaCard(
+                    card = card,
+                    accentColor = accentColor,
+                    palette = palette,
+                    concentricRadius = concentricRadius,
+                    animationsActive = animationsActive,
+                    useVinylStyle = useVinylStyle,
+                    rotateCover = rotateCover,
                 )
-                MiniActionPill(
-                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                    label = "Apps",
-                    onClick = { CapsuleHub.openShortcutsCard() },
+                is DynamicCard.NavigationCard -> ExpandedNavigationCard(card, palette, concentricRadius)
+                is DynamicCard.NotificationCard -> ExpandedNotificationCard(
+                    card = card,
+                    accentColor = accentColor,
+                    palette = palette,
+                    concentricRadius = concentricRadius,
+                    maskSensitiveContent = maskSensitiveContent,
                 )
-                if (orderedCards.size > 1) {
-                    MiniActionPill(
-                        icon = Icons.Rounded.SwapHoriz,
-                        label = "Next (${orderedCards.size})",
-                        onClick = { CapsuleHub.switchNextCard() },
-                    )
-                }
-            }
-            FilledTonalIconButton(
-                onClick = { CapsuleHub.collapse() },
-                modifier = Modifier.size(28.dp),
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = Color.White.copy(alpha = 0.12f),
-                    contentColor = Color.White,
-                ),
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Collapse", modifier = Modifier.size(16.dp))
+                is DynamicCard.ChargingCard -> ExpandedChargingCard(card, palette)
+                is DynamicCard.ProgressCard -> ExpandedProgressCard(card, accentColor, palette)
+                is DynamicCard.TimerCard -> ExpandedTimerCard(card, palette, concentricRadius)
+                is DynamicCard.CallCard -> ExpandedCallCard(card, palette, concentricRadius)
+                is DynamicCard.FlashlightCard -> ExpandedFlashlightCard(card, palette)
+                is DynamicCard.SlidersCard -> ExpandedSlidersCard(card, accentColor, palette, concentricRadius)
+                is DynamicCard.ShortcutsCard -> ExpandedShortcutsCard(card, palette, concentricRadius)
+                is DynamicCard.StackCard -> ExpandedStackCard(card, accentColor, palette, concentricRadius)
+                null -> Text("No active card", color = palette.fgSecondary)
             }
         }
     }
@@ -955,11 +1160,23 @@ private fun ExpandedContent(
 private fun ExpandedMediaCard(
     card: DynamicCard.MediaCard,
     accentColor: Color,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
     animationsActive: Boolean,
+    useVinylStyle: Boolean,
     rotateCover: Boolean,
 ) {
-    val spinAngleState = rememberVinylAngleState(animationsActive && rotateCover && card.isPlaying)
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val spinAngleState = rememberVinylAngleState(animationsActive && useVinylStyle && rotateCover && card.isPlaying)
+    val artShape = if (useVinylStyle) CircleShape else RoundedCornerShape((concentricRadius - 4.dp).coerceIn(10.dp, 18.dp))
+    val onOpen = {
+        val session = card.sessionActivity
+        if (session != null) CapsuleHub.openPendingIntent(session) else CapsuleHub.launchApp(card.packageName)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -972,17 +1189,17 @@ private fun ExpandedMediaCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(54.dp)
-                        .graphicsLayer { rotationZ = spinAngleState.value }
-                        .clip(if (rotateCover) CircleShape else RoundedCornerShape(14.dp))
-                        .clickable { CapsuleHub.launchApp(card.packageName) },
+                        .graphicsLayer { rotationZ = if (useVinylStyle) spinAngleState.value else 0f }
+                        .clip(artShape)
+                        .clickable { onOpen() },
                 )
             } else {
                 Box(
                     modifier = Modifier
                         .size(54.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(accentColor.copy(alpha = 0.25f))
-                        .clickable { CapsuleHub.launchApp(card.packageName) },
+                        .clip(artShape)
+                        .background(accentColor.copy(alpha = 0.24f))
+                        .clickable { onOpen() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = accentColor)
@@ -993,13 +1210,14 @@ private fun ExpandedMediaCard(
                     text = card.title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = palette.fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = card.artist,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = palette.fgSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1014,27 +1232,37 @@ private fun ExpandedMediaCard(
 
         if (card.durationMs > 0L) {
             val fraction = (card.positionMs.toFloat() / card.durationMs.toFloat()).coerceIn(0f, 1f)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(formatDuration(card.positionMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
-                Slider(
-                    value = fraction,
-                    onValueChange = { frac ->
+            val remainingMs = (card.durationMs - card.positionMs).coerceAtLeast(0L)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SleekScrubber(
+                    fraction = fraction,
+                    accentColor = palette.fg,
+                    trackColor = palette.surface,
+                    onSeek = { frac ->
                         CapsuleHub.mediaDelegate?.seekTo((frac * card.durationMs).toLong())
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(22.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = accentColor,
-                        activeTrackColor = accentColor,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.2f),
-                    ),
                 )
-                Text(formatDuration(card.durationMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = formatDuration(card.positionMs),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = palette.fgSecondary,
+                    )
+                    Text(
+                        text = "-${formatDuration(remainingMs)}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = palette.fgSecondary,
+                    )
+                }
             }
         }
 
@@ -1043,84 +1271,168 @@ private fun ExpandedMediaCard(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilledTonalIconButton(
-                onClick = { CapsuleHub.mediaDelegate?.previous() },
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = Color.White.copy(alpha = 0.1f),
-                    contentColor = Color.White,
-                ),
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable { CapsuleHub.mediaDelegate?.previous() },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
+                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = palette.fg, modifier = Modifier.size(26.dp))
             }
-            FilledIconButton(
-                onClick = { CapsuleHub.mediaDelegate?.playPause() },
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = accentColor,
-                    contentColor = Color.Black,
-                ),
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+                    .clickable { CapsuleHub.mediaDelegate?.playPause() },
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (card.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (card.isPlaying) "Pause" else "Play",
+                    tint = Color.Black,
+                    modifier = Modifier.size(26.dp),
                 )
             }
-            FilledTonalIconButton(
-                onClick = { CapsuleHub.mediaDelegate?.next() },
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = Color.White.copy(alpha = 0.1f),
-                    contentColor = Color.White,
-                ),
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable { CapsuleHub.mediaDelegate?.next() },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
+                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = palette.fg, modifier = Modifier.size(26.dp))
             }
         }
     }
 }
 
 @Composable
-private fun ExpandedNavigationCard(card: DynamicCard.NavigationCard) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+private fun SleekScrubber(
+    fraction: Float,
+    accentColor: Color,
+    trackColor: Color,
+    onSeek: (Float) -> Unit,
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var dragFrac by remember { mutableFloatStateOf(fraction) }
+    val displayFraction = if (dragging) dragFrac else fraction
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(16.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onSeek(target)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        dragFrac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        dragFrac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        onSeek(dragFrac)
+                    },
+                    onDragCancel = { dragging = false },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (dragging) 7.dp else 4.dp),
+        ) {
+            val r = CornerRadius(size.height / 2f, size.height / 2f)
+            drawRoundRect(color = trackColor, cornerRadius = r)
+            val fillW = (size.width * displayFraction.coerceIn(0f, 1f)).coerceAtLeast(size.height)
+            drawRoundRect(
+                color = accentColor,
+                size = Size(fillW, size.height),
+                cornerRadius = r,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandedNavigationCard(
+    card: DynamicCard.NavigationCard,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val iconShape = RoundedCornerShape((concentricRadius - 6.dp).coerceIn(10.dp, 16.dp))
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF42A5F5).copy(alpha = 0.22f)),
+                    .size(48.dp)
+                    .clip(iconShape)
+                    .background(Color(0xFF0A84FF).copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Navigation, contentDescription = null, tint = Color(0xFF42A5F5))
+                val maneuver = card.maneuverIcon
+                if (maneuver != null) {
+                    Image(
+                        bitmap = maneuver.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.size(32.dp),
+                    )
+                } else {
+                    Icon(Icons.Rounded.Navigation, contentDescription = null, tint = Color(0xFF64D2FF))
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(card.appName, style = MaterialTheme.typography.labelSmall, color = Color(0xFF81D4FA))
+                Text(card.appName, style = MaterialTheme.typography.labelSmall, color = Color(0xFF64D2FF))
                 Text(
                     text = card.instruction,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = palette.fg,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (card.etaOrDistance.isNotEmpty()) {
                     Text(
                         text = card.etaOrDistance,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.78f),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = palette.fgSecondary,
                     )
                 }
             }
         }
-        FilledTonalButton(
-            onClick = {
-                val pending = card.contentIntent
-                if (pending != null) runCatching { pending.send() } else CapsuleHub.launchApp(card.packageName)
-                CapsuleHub.collapse()
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Open Navigation")
+
+        if (card.actions.isNotEmpty()) {
+            CapsuleActionRow(actions = card.actions, palette = palette, radius = 16.dp)
+        } else {
+            CapsulePillButton(
+                label = "Open Navigation",
+                containerColor = palette.surface,
+                contentColor = palette.fg,
+                radius = 16.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val pending = card.contentIntent
+                    if (pending != null) CapsuleHub.openPendingIntent(pending) else CapsuleHub.launchApp(card.packageName)
+                },
+            )
         }
     }
 }
@@ -1130,29 +1442,41 @@ private fun ExpandedNavigationCard(card: DynamicCard.NavigationCard) {
 private fun ExpandedNotificationCard(
     card: DynamicCard.NotificationCard,
     accentColor: Color,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
     maskSensitiveContent: Boolean,
 ) {
     val context = LocalContext.current
     val appIcon = remember(card.packageName) { AppIconCache.getIcon(context, card.packageName, 64) }
     var replyText by remember(card.id) { mutableStateOf("") }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (appIcon != null) {
-                Image(
+            val large = if (!maskSensitiveContent) card.largeIcon else null
+            when {
+                large != null -> Image(
+                    bitmap = large.asImageBitmap(),
+                    contentDescription = card.appName,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape),
+                )
+                appIcon != null -> Image(
                     bitmap = appIcon,
                     contentDescription = card.appName,
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape),
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp)),
                 )
-            } else {
-                Box(
+                else -> Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(accentColor.copy(alpha = 0.22f)),
                     contentAlignment = Alignment.Center,
@@ -1166,6 +1490,7 @@ private fun ExpandedNotificationCard(
                     text = if (maskSensitiveContent) "New notification" else card.title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = palette.fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1174,15 +1499,15 @@ private fun ExpandedNotificationCard(
 
         if (maskSensitiveContent) {
             Text(
-                text = "Unlock your Realme GT Neo 3 to read message content.",
+                text = "Unlock your device to read message content.",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.7f),
+                color = palette.fgSecondary,
             )
         } else if (card.text.isNotEmpty()) {
             Text(
                 text = card.text,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.85f),
+                color = palette.fgSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1199,7 +1524,7 @@ private fun ExpandedNotificationCard(
                                 .clickable { CapsuleHub.sendInlineReply(card, choice) },
                             shape = CircleShape,
                             color = accentColor.copy(alpha = 0.22f),
-                            contentColor = Color.White,
+                            contentColor = palette.fg,
                         ) {
                             Text(
                                 text = choice,
@@ -1213,9 +1538,9 @@ private fun ExpandedNotificationCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White.copy(alpha = 0.1f))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .clip(RoundedCornerShape((concentricRadius - 6.dp).coerceIn(10.dp, 18.dp)))
+                    .background(palette.surface)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1223,7 +1548,7 @@ private fun ExpandedNotificationCard(
                     value = replyText,
                     onValueChange = { replyText = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                    textStyle = TextStyle(color = palette.fg, fontSize = 13.sp),
                     cursorBrush = SolidColor(accentColor),
                     modifier = Modifier
                         .weight(1f)
@@ -1235,55 +1560,61 @@ private fun ExpandedNotificationCard(
                             Text(
                                 "Reply...",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.5f),
+                                color = palette.fgSecondary,
                             )
                         }
                         inner()
                     },
                 )
-                FilledIconButton(
-                    onClick = { CapsuleHub.sendInlineReply(card, replyText) },
-                    enabled = replyText.isNotBlank(),
-                    modifier = Modifier.size(28.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = accentColor),
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (replyText.isNotBlank()) accentColor else palette.surface)
+                        .clickable(enabled = replyText.isNotBlank()) {
+                            CapsuleHub.sendInlineReply(card, replyText)
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.Send,
                         contentDescription = "Send Reply",
                         modifier = Modifier.size(14.dp),
-                        tint = Color.Black,
+                        tint = Color.White,
                     )
                 }
             }
+        } else if (card.actions.isNotEmpty() && !maskSensitiveContent) {
+            CapsuleActionRow(actions = card.actions, palette = palette, radius = 16.dp)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
+                CapsulePillButton(
+                    label = "Open",
+                    containerColor = palette.surface,
+                    contentColor = palette.fg,
+                    radius = 16.dp,
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         val pending = card.contentIntent
-                        if (pending != null) {
-                            runCatching { pending.send() }
-                        } else {
-                            CapsuleHub.launchApp(card.packageName)
-                        }
+                        if (pending != null) CapsuleHub.openPendingIntent(pending) else CapsuleHub.launchApp(card.packageName)
                         CapsuleHub.removeCard(card.id)
                     },
+                )
+                CapsulePillButton(
+                    label = "Dismiss",
+                    containerColor = palette.surface,
+                    contentColor = palette.fgSecondary,
+                    radius = 16.dp,
                     modifier = Modifier.weight(1f),
-                ) {
-                    Text("Open")
-                }
-                FilledTonalButton(
                     onClick = { CapsuleHub.removeCard(card.id) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Dismiss")
-                }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ExpandedChargingCard(card: DynamicCard.ChargingCard) {
+private fun ExpandedChargingCard(card: DynamicCard.ChargingCard, palette: IslandPaletteColors) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1297,13 +1628,13 @@ private fun ExpandedChargingCard(card: DynamicCard.ChargingCard) {
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF66BB6A).copy(alpha = 0.2f)),
+                    .background(Color(0xFF30D158).copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.BatteryChargingFull,
                     contentDescription = null,
-                    tint = Color(0xFF66BB6A),
+                    tint = Color(0xFF30D158),
                 )
             }
             Column {
@@ -1311,27 +1642,35 @@ private fun ExpandedChargingCard(card: DynamicCard.ChargingCard) {
                     text = card.chargeSource,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = palette.fg,
                 )
                 Text(
                     text = "Battery Temp: ${"%.1f".format(card.temperatureC)} °C",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = palette.fgSecondary,
                 )
             }
         }
         Text(
             text = "${card.level}%",
-            style = MaterialTheme.typography.headlineMedium,
+            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.ExtraBold,
-            color = Color(0xFF81C784),
+            color = Color(0xFF30D158),
         )
     }
 }
 
 @Composable
-private fun ExpandedProgressCard(card: DynamicCard.ProgressCard, accentColor: Color) {
+private fun ExpandedProgressCard(
+    card: DynamicCard.ProgressCard,
+    accentColor: Color,
+    palette: IslandPaletteColors,
+) {
     val fraction = (card.progress.toFloat() / card.maxProgress.coerceAtLeast(1)).coerceIn(0f, 1f)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1343,13 +1682,14 @@ private fun ExpandedProgressCard(card: DynamicCard.ProgressCard, accentColor: Co
                     card.title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = palette.fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
                 text = if (card.indeterminate) "Working" else "${(fraction * 100).toInt()}%",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = accentColor,
             )
@@ -1361,6 +1701,7 @@ private fun ExpandedProgressCard(card: DynamicCard.ProgressCard, accentColor: Co
                     .height(6.dp)
                     .clip(CircleShape),
                 color = accentColor,
+                trackColor = palette.surface,
             )
         } else {
             LinearProgressIndicator(
@@ -1370,103 +1711,206 @@ private fun ExpandedProgressCard(card: DynamicCard.ProgressCard, accentColor: Co
                     .height(6.dp)
                     .clip(CircleShape),
                 color = accentColor,
+                trackColor = palette.surface,
             )
         }
         if (card.subtitle.isNotEmpty()) {
-            Text(card.subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.72f))
+            Text(card.subtitle, style = MaterialTheme.typography.bodySmall, color = palette.fgSecondary)
         }
     }
 }
 
 @Composable
-private fun ExpandedTimerCard(card: DynamicCard.TimerCard) {
-    Row(
+private fun ExpandedTimerCard(
+    card: DynamicCard.TimerCard,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
+) {
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(Icons.Rounded.Timer, contentDescription = null, tint = Color(0xFFFFCA28), modifier = Modifier.size(32.dp))
-            Column {
-                Text(card.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(card.appName, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f))
-            }
-        }
-        Text(
-            text = card.remainingText,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFFFCA28),
-        )
-    }
-}
-
-@Composable
-private fun ExpandedCallCard(card: DynamicCard.CallCard) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF4CAF50).copy(alpha = 0.25f)),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Rounded.Call, contentDescription = null, tint = Color(0xFF66BB6A))
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFF9F0A).copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Timer, contentDescription = null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(22.dp))
+                }
+                Column {
+                    Text(card.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.fg)
+                    Text(card.appName, style = MaterialTheme.typography.bodySmall, color = palette.fgSecondary)
+                }
             }
-            Column {
-                Text(card.callerName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(card.statusText, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
-                    Text("•", color = Color.White.copy(alpha = 0.5f))
-                    CallDurationText(startedAtElapsedMs = card.startedAtElapsedMs, color = Color(0xFF81C784))
+            ChronometerText(
+                chronoBaseElapsedMs = card.chronoBaseElapsedMs,
+                isCountdown = card.isCountdown,
+                isPaused = card.isPaused,
+                fallbackText = card.remainingText,
+                color = Color(0xFFFF9F0A),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+        }
+        if (card.actions.isNotEmpty()) {
+            CapsuleActionRow(actions = card.actions, palette = palette, radius = (concentricRadius - 6.dp).coerceIn(12.dp, 18.dp))
+        } else if (card.contentIntent != null) {
+            CapsulePillButton(
+                label = "Open Clock",
+                containerColor = palette.surface,
+                contentColor = palette.fg,
+                radius = 16.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { CapsuleHub.openPendingIntent(card.contentIntent) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandedCallCard(
+    card: DynamicCard.CallCard,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                if (card.avatar != null) {
+                    Image(
+                        bitmap = card.avatar.asImageBitmap(),
+                        contentDescription = card.callerName,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF30D158).copy(alpha = 0.24f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Call, contentDescription = null, tint = Color(0xFF30D158))
+                    }
+                }
+                Column {
+                    Text(
+                        card.callerName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(card.statusText, style = MaterialTheme.typography.bodySmall, color = palette.fgSecondary)
+                        Text("•", color = palette.fgSecondary)
+                        CallDurationText(startedAtElapsedMs = card.startedAtElapsedMs, color = Color(0xFF30D158))
+                    }
                 }
             }
         }
-        FilledTonalButton(
-            onClick = {
-                runCatching { card.contentIntent?.send() }
-                CapsuleHub.collapse()
-            },
-        ) {
-            Text("Open")
+        if (card.actions.isNotEmpty()) {
+            CapsuleActionRow(actions = card.actions, palette = palette, radius = (concentricRadius - 6.dp).coerceIn(12.dp, 18.dp))
+        } else {
+            CapsulePillButton(
+                label = "Open Call",
+                containerColor = Color(0xFF30D158),
+                contentColor = Color.White,
+                radius = 16.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { CapsuleHub.openPendingIntent(card.contentIntent) },
+            )
         }
     }
 }
 
 @Composable
-private fun CallDurationText(startedAtElapsedMs: Long, color: Color) {
-    var elapsedSec by remember(startedAtElapsedMs) {
-        mutableLongStateOf(((SystemClock.elapsedRealtime() - startedAtElapsedMs) / 1000L).coerceAtLeast(0L))
+private fun ChronometerText(
+    chronoBaseElapsedMs: Long,
+    isCountdown: Boolean,
+    isPaused: Boolean,
+    fallbackText: String,
+    color: Color,
+    style: TextStyle,
+) {
+    if (chronoBaseElapsedMs <= 0L) {
+        Text(
+            text = fallbackText,
+            style = style.copy(fontFeatureSettings = "tnum"),
+            color = color,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+        return
     }
-    LaunchedEffect(startedAtElapsedMs) {
+    var displaySec by remember(chronoBaseElapsedMs, isCountdown, isPaused) {
+        val now = SystemClock.elapsedRealtime()
+        mutableLongStateOf(
+            if (isCountdown) ((chronoBaseElapsedMs - now) / 1000L).coerceAtLeast(0L)
+            else ((now - chronoBaseElapsedMs) / 1000L).coerceAtLeast(0L),
+        )
+    }
+    LaunchedEffect(chronoBaseElapsedMs, isCountdown, isPaused) {
+        if (isPaused) return@LaunchedEffect
         while (true) {
-            elapsedSec = ((SystemClock.elapsedRealtime() - startedAtElapsedMs) / 1000L).coerceAtLeast(0L)
+            val now = SystemClock.elapsedRealtime()
+            displaySec = if (isCountdown) {
+                ((chronoBaseElapsedMs - now) / 1000L).coerceAtLeast(0L)
+            } else {
+                ((now - chronoBaseElapsedMs) / 1000L).coerceAtLeast(0L)
+            }
             delay(1000L)
         }
     }
-    val mins = elapsedSec / 60L
-    val secs = elapsedSec % 60L
+    val mins = displaySec / 60L
+    val secs = displaySec % 60L
     Text(
         text = "%02d:%02d".format(mins, secs),
-        style = MaterialTheme.typography.labelSmall,
+        style = style.copy(fontFeatureSettings = "tnum"),
         color = color,
         fontWeight = FontWeight.Bold,
+        maxLines = 1,
     )
 }
 
 @Composable
-private fun ExpandedFlashlightCard(card: DynamicCard.FlashlightCard) {
+private fun CallDurationText(startedAtElapsedMs: Long, color: Color) {
+    ChronometerText(
+        chronoBaseElapsedMs = startedAtElapsedMs,
+        isCountdown = false,
+        isPaused = false,
+        fallbackText = "00:00",
+        color = color,
+        style = MaterialTheme.typography.labelSmall,
+    )
+}
+
+@Composable
+private fun ExpandedFlashlightCard(card: DynamicCard.FlashlightCard, palette: IslandPaletteColors) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1479,37 +1923,54 @@ private fun ExpandedFlashlightCard(card: DynamicCard.FlashlightCard) {
             Icon(
                 imageVector = if (card.isEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
                 contentDescription = null,
-                tint = Color(0xFFFFCA28),
+                tint = Color(0xFFFFD60A),
                 modifier = Modifier.size(30.dp),
             )
             Column {
-                Text("Flashlight", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(if (card.isEnabled) "Active" else "Off", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f))
+                Text("Flashlight", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.fg)
+                Text(if (card.isEnabled) "Active" else "Off", style = MaterialTheme.typography.bodySmall, color = palette.fgSecondary)
             }
         }
-        FilledTonalButton(onClick = { CapsuleHub.toggleFlashlight() }) {
-            Text(if (card.isEnabled) "Turn Off" else "Turn On")
-        }
+        CapsulePillButton(
+            label = if (card.isEnabled) "Turn Off" else "Turn On",
+            containerColor = palette.surface,
+            contentColor = palette.fg,
+            radius = 16.dp,
+            onClick = { CapsuleHub.toggleFlashlight() },
+        )
     }
 }
 
 @Composable
-private fun ExpandedSlidersCard(card: DynamicCard.SlidersCard, accentColor: Color) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun ExpandedSlidersCard(
+    card: DynamicCard.SlidersCard,
+    accentColor: Color,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Brightness6, contentDescription = null, tint = Color(0xFFFFCA28), modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.Brightness6, contentDescription = null, tint = Color(0xFFFFD60A), modifier = Modifier.size(18.dp))
             Slider(
                 value = card.brightnessPercent / 100f,
                 onValueChange = { CapsuleHub.setScreenBrightnessPercent((it * 100).toInt()) },
                 modifier = Modifier
                     .weight(1f)
                     .height(24.dp),
-                colors = SliderDefaults.colors(thumbColor = Color(0xFFFFCA28), activeTrackColor = Color(0xFFFFCA28)),
+                colors = SliderDefaults.colors(thumbColor = Color(0xFFFFD60A), activeTrackColor = Color(0xFFFFD60A)),
             )
-            Text("${card.brightnessPercent}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(34.dp))
+            Text(
+                "${card.brightnessPercent}%",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.fgSecondary,
+                modifier = Modifier.width(34.dp),
+            )
         }
 
         Row(
@@ -1525,34 +1986,59 @@ private fun ExpandedSlidersCard(card: DynamicCard.SlidersCard, accentColor: Colo
                     .height(24.dp),
                 colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor),
             )
-            Text("${card.volumePercent}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(34.dp))
+            Text(
+                "${card.volumePercent}%",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.fgSecondary,
+                modifier = Modifier.width(34.dp),
+            )
         }
 
+        val btnRadius = (concentricRadius - 6.dp).coerceIn(12.dp, 18.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
-                onClick = { CapsuleHub.cycleRingerMode() },
+            CapsulePillButton(
+                label = "Mode: ${card.ringerModeLabel}",
+                containerColor = palette.surface,
+                contentColor = palette.fg,
+                radius = btnRadius,
                 modifier = Modifier.weight(1f),
-            ) {
-                Text("Mode: ${card.ringerModeLabel}", maxLines = 1)
-            }
-            FilledTonalButton(
+                onClick = { CapsuleHub.cycleRingerMode() },
+            )
+            CapsulePillButton(
+                label = if (card.torchEnabled) "Torch: ON" else "Torch: OFF",
+                containerColor = palette.surface,
+                contentColor = palette.fg,
+                radius = btnRadius,
+                modifier = Modifier.weight(1f),
                 onClick = {
                     CapsuleHub.toggleFlashlight()
                     CapsuleHub.refreshSlidersIfVisible()
                 },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (card.torchEnabled) "Torch: ON" else "Torch: OFF", maxLines = 1)
-            }
+            )
+            CapsulePillButton(
+                label = "Apps",
+                containerColor = palette.surface,
+                contentColor = accentColor,
+                radius = btnRadius,
+                onClick = { CapsuleHub.openShortcutsCard() },
+            )
         }
     }
 }
 
 @Composable
-private fun ExpandedShortcutsCard(card: DynamicCard.ShortcutsCard) {
+private fun ExpandedShortcutsCard(
+    card: DynamicCard.ShortcutsCard,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
+) {
     val context = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Quick Shortcuts", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.72f))
+    val itemRadius = (concentricRadius - 8.dp).coerceIn(10.dp, 14.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Quick Shortcuts", style = MaterialTheme.typography.labelMedium, color = palette.fgSecondary)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1564,7 +2050,7 @@ private fun ExpandedShortcutsCard(card: DynamicCard.ShortcutsCard) {
                 Column(
                     modifier = Modifier
                         .widthIn(max = 72.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(itemRadius))
                         .clickable { CapsuleHub.launchApp(app.packageName) }
                         .padding(6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1582,13 +2068,14 @@ private fun ExpandedShortcutsCard(card: DynamicCard.ShortcutsCard) {
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.14f)),
+                                .background(palette.surface),
                         )
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = app.label,
                         style = MaterialTheme.typography.labelSmall,
+                        color = palette.fg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1599,27 +2086,135 @@ private fun ExpandedShortcutsCard(card: DynamicCard.ShortcutsCard) {
 }
 
 @Composable
-private fun MiniActionPill(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
+private fun ExpandedStackCard(
+    card: DynamicCard.StackCard,
+    accentColor: Color,
+    palette: IslandPaletteColors,
+    concentricRadius: Dp,
 ) {
-    Surface(
-        modifier = Modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        shape = CircleShape,
-        color = Color.White.copy(alpha = 0.11f),
-        contentColor = Color.White,
+    val rowRadius = (concentricRadius - 6.dp).coerceIn(10.dp, 16.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(13.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Layers, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
+                Text(
+                    "Running Activities (${card.cards.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.fgSecondary,
+                )
+            }
         }
+        card.cards.take(4).forEach { item ->
+            val itemAccent = resolveAccentColor(item, null, accentColor)
+            val title = when (item) {
+                is DynamicCard.MediaCard -> "${item.title} — ${item.artist}"
+                is DynamicCard.CallCard -> item.callerName
+                is DynamicCard.NavigationCard -> item.instruction
+                is DynamicCard.TimerCard -> "${item.label} (${item.remainingText})"
+                is DynamicCard.NotificationCard -> "${item.appName}: ${item.title}"
+                is DynamicCard.ProgressCard -> item.title
+                is DynamicCard.ChargingCard -> "Charging ${item.level}%"
+                is DynamicCard.FlashlightCard -> "Flashlight"
+                else -> item.kind.title
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(rowRadius))
+                    .background(palette.surface)
+                    .clickable { CapsuleHub.selectCardById(item.id) }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = iconForCard(item),
+                    contentDescription = item.kind.title,
+                    tint = itemAccent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "Show",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = itemAccent,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapsuleActionRow(
+    actions: List<CardActionButton>,
+    palette: IslandPaletteColors,
+    radius: Dp,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        actions.take(3).forEach { act ->
+            val bg = when (act.style) {
+                CardActionStyle.POSITIVE -> Color(0xFF30D158)
+                CardActionStyle.NEGATIVE -> Color(0xFFFF453A)
+                CardActionStyle.NORMAL -> palette.surface
+            }
+            val fg = if (act.style == CardActionStyle.NORMAL) palette.fg else Color.White
+            CapsulePillButton(
+                label = act.title,
+                containerColor = bg,
+                contentColor = fg,
+                radius = radius,
+                modifier = Modifier.weight(1f),
+                onClick = { CapsuleHub.performCardAction(act) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CapsulePillButton(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    radius: Dp,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(radius))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1642,15 +2237,15 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
     if (!isPlaying) {
         Canvas(
             modifier = Modifier
-                .width(24.dp)
+                .width(26.dp)
                 .height(14.dp),
         ) {
-            val barWidth = 2.6.dp.toPx()
-            val gap = (size.width - barWidth * 5) / 4f
+            val barWidth = 2.4.dp.toPx()
+            val gap = (size.width - barWidth * 6) / 5f
             val h = 4.5.dp.toPx()
             val top = (size.height - h) / 2f
             val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
-            repeat(5) { idx ->
+            repeat(6) { idx ->
                 drawRoundRect(
                     color = color.copy(alpha = 0.65f),
                     topLeft = Offset(idx * (barWidth + gap), top),
@@ -1687,22 +2282,29 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
         animationSpec = infiniteRepeatable(tween(380, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b4",
     )
+    val b5 = transition.animateFloat(
+        initialValue = 0.32f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(tween(440, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b5",
+    )
 
-    // Draw all 5 waveform bars strictly inside Canvas Draw phase (zero per-frame recompositions)
+    // Draw all 6 waveform bars strictly inside Canvas Draw phase (zero per-frame recompositions)
     Canvas(
         modifier = Modifier
-            .width(24.dp)
+            .width(26.dp)
             .height(14.dp),
     ) {
-        val barWidth = 2.6.dp.toPx()
-        val gap = (size.width - barWidth * 5) / 4f
+        val barWidth = 2.4.dp.toPx()
+        val gap = (size.width - barWidth * 6) / 5f
         val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
         val levels = floatArrayOf(
             b1.value,
             b2.value,
             b3.value,
             b4.value,
-            (b1.value + b3.value) * 0.5f,
+            b5.value,
+            (b2.value + b4.value) * 0.5f,
         )
         for (idx in levels.indices) {
             val h = (size.height * levels[idx]).coerceAtLeast(3.dp.toPx())
@@ -1717,25 +2319,15 @@ private fun EqualizerBars(isPlaying: Boolean, color: Color) {
     }
 }
 
-private fun expandedHeightFor(card: DynamicCard?): Dp = when (card) {
-    is DynamicCard.MediaCard -> 210.dp
-    is DynamicCard.NotificationCard -> if (card.inlineReply != null) 216.dp else 176.dp
-    is DynamicCard.SlidersCard -> 192.dp
-    is DynamicCard.NavigationCard -> 166.dp
-    is DynamicCard.ProgressCard -> 160.dp
-    is DynamicCard.ShortcutsCard -> 154.dp
-    else -> 144.dp
-}
-
 private fun resolveAccentColor(card: DynamicCard?, event: TransientEvent?, fallback: Color): Color {
     if (event != null) return Color(event.accentArgb)
     return when (card) {
         is DynamicCard.MediaCard -> card.accentArgb?.let { Color(it) } ?: fallback
-        is DynamicCard.NavigationCard -> Color(0xFF42A5F5)
-        is DynamicCard.ChargingCard -> Color(0xFF66BB6A)
-        is DynamicCard.TimerCard -> Color(0xFFFFCA28)
-        is DynamicCard.CallCard -> Color(0xFF66BB6A)
-        is DynamicCard.FlashlightCard -> Color(0xFFFFCA28)
+        is DynamicCard.NavigationCard -> Color(0xFF64D2FF)
+        is DynamicCard.ChargingCard -> Color(0xFF30D158)
+        is DynamicCard.TimerCard -> Color(0xFFFF9F0A)
+        is DynamicCard.CallCard -> Color(0xFF30D158)
+        is DynamicCard.FlashlightCard -> Color(0xFFFFD60A)
         else -> fallback
     }
 }
@@ -1750,7 +2342,8 @@ private fun iconForCard(card: DynamicCard): ImageVector = when (card) {
     is DynamicCard.CallCard -> Icons.Rounded.Call
     is DynamicCard.FlashlightCard -> Icons.Rounded.FlashlightOn
     is DynamicCard.SlidersCard -> Icons.Rounded.Tune
-    is DynamicCard.ShortcutsCard -> Icons.AutoMirrored.Rounded.OpenInNew
+    is DynamicCard.ShortcutsCard -> Icons.Rounded.Layers
+    is DynamicCard.StackCard -> Icons.Rounded.Layers
 }
 
 private fun iconForEvent(kind: EventKind): ImageVector = when (kind) {

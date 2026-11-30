@@ -1,35 +1,29 @@
 # MT Capsule
 
-A clean-room Kotlin + Jetpack Compose + Material 3 Dynamic Island ("Material Capsule") app built for the **Realme GT Neo 3** (`RMX3561`, Android 12–15, `minSdk 32`, `targetSdk 36`).
+A clean-room Kotlin + Jetpack Compose Dynamic Island app inspired by **Apple's Dynamic Island Human Interface Guidelines** and **`ajitpal/dynamic-island-android`** styling, calibrated specifically for the **Realme GT Neo 3** (`RMX3561`, Android 12–15, `minSdk 32`, `targetSdk 36`, `120 Hz`).
 
-## Features (v3 / iPhone-Calibrated Edition)
-- **Concentric Punch-Hole Alignment & 120 Hz Overlay (`CapsuleOverlayController` / `DisplayRefreshHelper`)**:
-  - Zero-inset (`fitInsetsTypes = 0`) `TYPE_ACCESSIBILITY_OVERLAY` calibrated to Realme GT Neo 3's punch-hole optical center (`x = 540 px`, `cameraCenterY ≈ 61.4 px`) across Collapsed, Mini (`180×30 dp`), and Expanded (`348 dp` wide) states.
-  - Custom fixed-center `Layout` anchors the main pill on the camera hole even when a secondary side bubble opens on the right.
-  - Native `120 Hz` display mode voting (`preferredDisplayModeId`) when the island is active, plus 360 ms delayed window shrinking to prevent mid-spring clipping.
-- **iPhone-Level Live Dynamics (`DynamicCapsuleUi` & `CapsuleHub`)**:
-  - True `#000000` OLED blending with liquid-glass specular border, sweeping neon border (`Draw`-phase), Draw-phase 5-bar equalizer waveform, Canvas circular progress halo (`MiniProgressHalo`), and camera-clearance header inside expanded cards.
-  - **Swipe-up to tuck**: Swipe up on the Mini Pill to tuck active cards behind a subtle glowing camera ring indicator; tap the ring to untuck.
-- **Smart Charging & System Events (`SystemEventMonitor`)**:
-  - Displays a 3.2 s `TransientEvent` battery ring when plugged in (never keeping USB debugging or chargers permanently pinned unless **Persistent charging pill** is toggled on in Cards).
-- **Live Dynamic Cards (`CapsuleNotificationListener`)**:
-  - **Media Player**: Real-time `MediaSessionManager` tracking, spinning vinyl album art, cached dominant accent extraction, seek bar, play/pause/next/prev controls, and configurable paused-media timeout.
-  - **Turn-by-Turn Navigation**: Live Maps navigation instructions and ETA/distance pill.
-  - **Notifications + Inline Quick Reply**: App alerts with `RemoteInput` quick-reply chips & inline reply field, auto-hide delay, and per-app mute filter.
-  - **Call, Timer & Progress**: Ongoing calls with live `MM:SS` timer, Clock timers, and download/upload circular progress.
-  - **Quick Sliders & Shortcuts**: Brightness, media volume, sound mode, flashlight toggle, and pinned app launcher shortcuts.
-- **Smart Visibility & Lock-Screen Privacy**:
-  - Auto-hide in landscape / fullscreen apps, hide on lock screen, mask message content while locked, and per-app blocklist ("Hide capsule in app").
-- **Quick Settings Tile (`CapsuleTileService`) & JSON Backup/Restore**.
+## Apple HIG + Dynamic Island Style Architecture
+- **Streamlined 3-Tab iOS Settings UI (`Island`, `Cards`, `Settings`)**:
+  - **Island Tab**: Screen-top gradient wallpaper preview with live compact/expanded/tucked states, master switch / setup alert banner, Quick Sliders, Pinned Apps Launcher, **Pinned Note** dialog, and interactive `"Try It Live"` demo triggers (*Media*, *Call*, *Navigation*, *30s Timer*, *Download*, *Message*, *Charging Ring*, *3 At Once (`+1` Stack)*, *Flashlight*).
+  - **Cards Tab**: Priority-ordered live activity switches, side activity circle (`+N` stack) toggle, opt-in **Persistent charging pill** toggle (default is brief 3.2 s iOS charging ring popup), album art shape toggle (*Concentric Rounded Square* vs *Spinning Vinyl*), notification timeouts, System Glimpses, and full searchable App Rules (*Pinned Apps*, *Mute*, *Hide In App*) with real icons.
+  - **Settings Tab & Drill-Down Pages**:
+    - **Look and fit**: **7 Island Themes** (*iPhone Black*, *iPhone Glass*, *Graphite*, *Ocean*, *Rose*, *Lavender*, *Light*), idle appearance (*Seamless*, *Dot*, *Camera Ring*), **Crimson Calibrate Mode** (`#FF3B30` camera aligner + hole fine-tune & offsets), concentric corner radius, bounce physics, neon & keyline glow.
+    - **Setup & keep running**: 6 permission health checks + one-tap **Unlock Restricted Settings** (Android 13/14 APK sideload helper) + ColorOS/Realme background autostart guidance.
+    - **Diagnostics**: Live service telemetry, hidden reason, foreground package, last captured notification classification, cutout geometry, native peak Hz (`modeId 2 @ 120 Hz`), active stack, and copy-all export.
+    - **Gestures, Display & Lock Privacy, JSON Backup/Restore**.
+- **Apple 4-Region Overlay & Multi-Activity Stack (`CapsuleOverlayController` + `DynamicCapsuleUi`)**:
+  - `fitInsetsTypes = 0` & optical punch-hole alignment (`cameraCenterY = cutout.heightPx * 0.64f` on top-edge rects) with symmetric side-bubble layout keeping the `180×30 dp` pill pixel-centered at `x = 540 px`.
+  - Concentric rounded corners (`38 dp` outer -> proportional inner radii), crisp `#000000` / themed surface with keyline accent glow, 6-bar Draw-phase audio spectrum, thin `SleekScrubber` with `tnum` elapsed/`-remaining`, live-ticking `ChronometerText` timers, Call avatar + Accept/Decline action buttons, Navigation maneuver glyphs, detached `+N` activity bubble (tap to swap, long-press for `StackCard`), and swipe-up-to-tuck.
 
 ## Performance Optimizations
-- Zero-recomposition morphing: `Modifier.layout` (`animateIntAsState` width/height), `graphicsLayer` (`animateFloatAsState` corner radius shape & vinyl spin), and `Canvas` / `drawBehind` / `drawWithContent` (`State<Float>` reads strictly in Layout/Draw phase).
-- Fixed per-state `WindowManager` surface bounds + `LayoutParams` diffing + delayed shrink to avoid per-frame `relayoutWindow` IPC jank.
-- `AppIconCache` (`LruCache`) and per-track album art / color caching across 1 s media ticks.
+- Zero-recomposition morphing: `Modifier.layout` (`animateIntAsState` width/height), `graphicsLayer` (`animateFloatAsState` corner radius shape & optional vinyl rotation), and Draw-phase `Canvas` / `drawBehind` / `drawWithContent` animations.
+- Fixed per-state + per-card `WindowManager` surface bounds with `360 ms` delayed shrink and native `120 Hz` `Display.Mode` voting (`DisplayRefreshHelper`).
+- `AppIconCache` (`LruCache`) and per-track album art / accent caching.
 
-## Build & Run
+## Build & Verify
 ```powershell
-.\gradlew.bat testDebugUnitTest assembleDebug
+# Offline cached Gradle 9.3.1 build + unit tests
+& "C:\Users\samuv\.gradle\wrapper\dists\gradle-9.3.1-all\9ot9r568e8zfvvd4mn8rbu1j0\gradle-9.3.1\bin\gradle.bat" testDebugUnitTest assembleDebug --offline --no-daemon
 android install --apks="app\build\outputs\apk\debug\app-debug.apk" --device=<serial>
 adb shell am start -n com.samuv.mtcapsule/.MainActivity
 ```

@@ -4,6 +4,8 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -13,6 +15,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.graphics.ColorUtils
 import com.samuv.mtcapsule.data.CapsuleHub
+import com.samuv.mtcapsule.model.CardActionButton
+import com.samuv.mtcapsule.model.CardActionStyle
 import com.samuv.mtcapsule.model.DynamicCard
 import com.samuv.mtcapsule.model.InlineReplySpec
 import kotlinx.coroutines.CoroutineScope
@@ -193,6 +197,7 @@ class CapsuleNotificationListener : NotificationListenerService() {
                 durationMs = duration.coerceAtLeast(0L),
                 albumArt = cachedArt,
                 accentArgb = cachedAccent,
+                sessionActivity = controller.sessionActivity,
             ),
         )
 
@@ -240,14 +245,20 @@ class CapsuleNotificationListener : NotificationListenerService() {
 
         if (notification.category == Notification.CATEGORY_CALL) {
             val started = callStartTimes.getOrPut(key) { SystemClock.elapsedRealtime() }
+            val avatar = decodeNotificationIcon(notification.getLargeIcon())
+            val actions = extractActions(notification, isCall = true)
+            CapsuleHub.recordLastNotification("CALL -> $appName: $title")
             CapsuleHub.upsertCard(
                 DynamicCard.CallCard(
                     id = "call_$key",
+                    packageName = sbn.packageName,
                     callerName = title.ifEmpty { appName },
                     statusText = text.ifEmpty { "Call in progress" },
                     isIncoming = !sbn.isOngoing,
                     startedAtElapsedMs = started,
                     contentIntent = notification.contentIntent,
+                    avatar = avatar,
+                    actions = actions,
                 ),
             )
             return
@@ -256,6 +267,9 @@ class CapsuleNotificationListener : NotificationListenerService() {
         if (notification.category == Notification.CATEGORY_NAVIGATION ||
             (sbn.isOngoing && sbn.packageName == MAPS_PACKAGE && (title.isNotEmpty() || text.isNotEmpty()))
         ) {
+            val maneuver = decodeNotificationIcon(notification.getLargeIcon())
+                ?: decodeNotificationIcon(notification.smallIcon)
+            CapsuleHub.recordLastNotification("NAV -> $appName: $title")
             CapsuleHub.upsertCard(
                 DynamicCard.NavigationCard(
                     id = "nav_$key",
@@ -264,6 +278,8 @@ class CapsuleNotificationListener : NotificationListenerService() {
                     instruction = title.ifEmpty { text },
                     etaOrDistance = listOf(text, subText).firstOrNull { it.isNotEmpty() && it != title }.orEmpty(),
                     contentIntent = notification.contentIntent,
+                    maneuverIcon = maneuver,
+                    actions = extractActions(notification),
                 ),
             )
             return
@@ -273,6 +289,7 @@ class CapsuleNotificationListener : NotificationListenerService() {
         val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
         val indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
         if (maxProgress > 0 || indeterminate) {
+            CapsuleHub.recordLastNotification("PROGRESS -> $appName: $title ($progress/$maxProgress)")
             CapsuleHub.upsertCard(
                 DynamicCard.ProgressCard(
                     id = "progress_$key",
@@ -283,21 +300,33 @@ class CapsuleNotificationListener : NotificationListenerService() {
                     progress = progress,
                     maxProgress = maxProgress.coerceAtLeast(1),
                     indeterminate = indeterminate,
+                    contentIntent = notification.contentIntent,
                 ),
             )
             return
         }
 
-        if (notification.category == Notification.CATEGORY_ALARM ||
-            (sbn.isOngoing && extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
-        ) {
+        val showChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
+        if (notification.category == Notification.CATEGORY_ALARM || (sbn.isOngoing && showChronometer)) {
+            val isCountdown = extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false)
+            val whenWallMs = notification.`when`
+            val chronoBaseElapsed = if (showChronometer && whenWallMs > 0L) {
+                SystemClock.elapsedRealtime() + (whenWallMs - System.currentTimeMillis())
+            } else {
+                0L
+            }
+            CapsuleHub.recordLastNotification("TIMER -> $appName: $title")
             CapsuleHub.upsertCard(
                 DynamicCard.TimerCard(
                     id = "timer_$key",
                     appName = appName,
                     label = title.ifEmpty { "Timer" },
                     remainingText = text.ifEmpty { "Running" },
-                    isPaused = false,
+                    isPaused = !showChronometer,
+                    chronoBaseElapsedMs = chronoBaseElapsed,
+                    isCountdown = isCountdown,
+                    contentIntent = notification.contentIntent,
+                    actions = extractActions(notification),
                 ),
             )
             return
@@ -309,6 +338,8 @@ class CapsuleNotificationListener : NotificationListenerService() {
 
         if (!sbn.isOngoing && (title.isNotEmpty() || text.isNotEmpty())) {
             val replySpec = extractInlineReply(notification)
+            val largeBitmap = decodeNotificationIcon(notification.getLargeIcon())
+            CapsuleHub.recordLastNotification("NOTIF -> $appName: $title")
             CapsuleHub.upsertCard(
                 DynamicCard.NotificationCard(
                     id = "notif_$key",
@@ -319,9 +350,43 @@ class CapsuleNotificationListener : NotificationListenerService() {
                     timestampMs = sbn.postTime,
                     contentIntent = notification.contentIntent,
                     inlineReply = replySpec,
+                    largeIcon = largeBitmap,
+                    actions = extractActions(notification),
                 ),
             )
         }
+    }
+
+    private fun extractActions(
+        notification: Notification,
+        isCall: Boolean = false,
+    ): List<CardActionButton> {
+        val actions = notification.actions ?: return emptyList()
+        return actions.mapNotNull { action ->
+            val pending = action.actionIntent ?: return@mapNotNull null
+            val title = action.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            if (action.remoteInputs?.isNotEmpty() == true) return@mapNotNull null
+            val lower = title.lowercase()
+            val style = when {
+                isCall && (lower.contains("answer") || lower.contains("accept") || lower.contains("pick")) -> CardActionStyle.POSITIVE
+                isCall && (lower.contains("decline") || lower.contains("reject") || lower.contains("end") || lower.contains("hang")) -> CardActionStyle.NEGATIVE
+                else -> CardActionStyle.NORMAL
+            }
+            CardActionButton(title = title, pendingIntent = pending, style = style)
+        }.take(3)
+    }
+
+    private fun decodeNotificationIcon(icon: Icon?): Bitmap? {
+        icon ?: return null
+        return runCatching {
+            val drawable = icon.loadDrawable(applicationContext) ?: return null
+            val size = 96
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            bmp
+        }.getOrNull()
     }
 
     private fun extractInlineReply(notification: Notification): InlineReplySpec? {
